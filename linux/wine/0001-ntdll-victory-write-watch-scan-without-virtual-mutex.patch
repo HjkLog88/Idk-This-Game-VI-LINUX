@@ -1,0 +1,215 @@
+diff --git a/dlls/ntdll/unix/victory_vmstat.h b/dlls/ntdll/unix/victory_vmstat.h
+new file mode 100644
+index 00000000..ccc516a1
+--- /dev/null
++++ b/dlls/ntdll/unix/victory_vmstat.h
+@@ -0,0 +1,146 @@
++/*
++ * VIctory: who waits for virtual_mutex and who holds it, by function, for measurements.
++ * VICTORY_VMSTAT=<file>: every 5 s a line per function is appended to the file: calls,
++ * milliseconds waited for the lock, milliseconds it was held, the longest hold. Unset, the
++ * lock is taken as before. Included by virtual.c after virtual_mutex is declared.
++ */
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <time.h>
++
++struct vmstat_site
++{
++    const char *name;
++    unsigned long long calls, wait_ns, hold_ns, longest_ns;
++};
++
++#define VMSTAT_SITES 64
++static struct vmstat_site vmstat_sites[VMSTAT_SITES];
++static int vmstat_fd = -2;
++static unsigned long long vmstat_last;
++static pthread_mutex_t vmstat_flush_mutex = PTHREAD_MUTEX_INITIALIZER;
++static __thread int vmstat_depth, vmstat_site_index;
++static __thread unsigned long long vmstat_since;
++
++static inline unsigned long long vmstat_now(void)
++{
++    struct timespec ts;
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return ts.tv_sec * 1000000000ull + ts.tv_nsec;
++}
++
++static inline int vmstat_on(void)
++{
++    if (vmstat_fd == -2)
++    {
++        const char *path = getenv( "VICTORY_VMSTAT" );
++        int fd = path ? open( path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644 ) : -1;
++        int was = -2;
++        if (!__atomic_compare_exchange_n( &vmstat_fd, &was, fd, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ) && fd >= 0)
++            close( fd );
++    }
++    return vmstat_fd >= 0;
++}
++
++static int vmstat_site( const char *name )
++{
++    int i;
++    for (i = 0; i < VMSTAT_SITES; i++)
++    {
++        const char *there = __atomic_load_n( &vmstat_sites[i].name, __ATOMIC_ACQUIRE );
++        if (there == name) return i;
++        if (!there)
++        {
++            const char *none = NULL;
++            if (__atomic_compare_exchange_n( &vmstat_sites[i].name, &none, name, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ))
++                return i;
++            if (none == name) return i;
++        }
++    }
++    return VMSTAT_SITES - 1;
++}
++
++static void vmstat_flush( unsigned long long now )
++{
++    char line[256];
++    int i, n;
++    if (now - __atomic_load_n( &vmstat_last, __ATOMIC_RELAXED ) < 5000000000ull) return;
++    if (pthread_mutex_trylock( &vmstat_flush_mutex )) return;
++    if (now - vmstat_last >= 5000000000ull)
++    {
++        double seconds = vmstat_last ? (now - vmstat_last) / 1e9 : 5.0;
++        n = snprintf( line, sizeof(line), "T %llu %.2f\n", now / 1000000ull, seconds );
++        write( vmstat_fd, line, n );
++        for (i = 0; i < VMSTAT_SITES; i++)
++        {
++            struct vmstat_site *s = &vmstat_sites[i];
++            unsigned long long calls = __atomic_exchange_n( &s->calls, 0, __ATOMIC_RELAXED );
++            unsigned long long wait = __atomic_exchange_n( &s->wait_ns, 0, __ATOMIC_RELAXED );
++            unsigned long long hold = __atomic_exchange_n( &s->hold_ns, 0, __ATOMIC_RELAXED );
++            unsigned long long longest = __atomic_exchange_n( &s->longest_ns, 0, __ATOMIC_RELAXED );
++            if (!s->name || !calls) continue;
++            n = snprintf( line, sizeof(line), "S %s %llu %.3f %.3f %.3f\n", s->name, calls,
++                          wait / 1e6, hold / 1e6, longest / 1e6 );
++            write( vmstat_fd, line, n );
++        }
++        vmstat_last = now;
++    }
++    pthread_mutex_unlock( &vmstat_flush_mutex );
++}
++
++static inline void vmstat_lock( pthread_mutex_t *mutex, const char *name )
++{
++    unsigned long long began, got;
++    if (mutex != &virtual_mutex || !vmstat_on())
++    {
++        mutex_lock( mutex );
++        return;
++    }
++    began = vmstat_now();
++    mutex_lock( mutex );
++    if (vmstat_depth++) return;
++    got = vmstat_now();
++    vmstat_site_index = vmstat_site( name );
++    vmstat_since = got;
++    __atomic_fetch_add( &vmstat_sites[vmstat_site_index].calls, 1, __ATOMIC_RELAXED );
++    __atomic_fetch_add( &vmstat_sites[vmstat_site_index].wait_ns, got - began, __ATOMIC_RELAXED );
++}
++
++static inline void vmstat_unlock( pthread_mutex_t *mutex )
++{
++    unsigned long long now, held;
++    struct vmstat_site *s;
++    if (mutex != &virtual_mutex || vmstat_fd < 0)
++    {
++        mutex_unlock( mutex );
++        return;
++    }
++    if (--vmstat_depth)
++    {
++        mutex_unlock( mutex );
++        return;
++    }
++    now = vmstat_now();
++    held = now - vmstat_since;
++    s = &vmstat_sites[vmstat_site_index];
++    mutex_unlock( mutex );
++    __atomic_fetch_add( &s->hold_ns, held, __ATOMIC_RELAXED );
++    if (held > __atomic_load_n( &s->longest_ns, __ATOMIC_RELAXED )) __atomic_store_n( &s->longest_ns, held, __ATOMIC_RELAXED );
++    vmstat_flush( now );
++}
++
++static inline void vmstat_enter( pthread_mutex_t *mutex, sigset_t *sigset, const char *name )
++{
++    pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
++    vmstat_lock( mutex, name );
++}
++
++static inline void vmstat_leave( pthread_mutex_t *mutex, sigset_t *sigset )
++{
++    vmstat_unlock( mutex );
++    pthread_sigmask( SIG_SETMASK, sigset, NULL );
++}
++
++#define server_enter_uninterrupted_section( mutex, sigset ) vmstat_enter( (mutex), (sigset), __func__ )
++#define server_leave_uninterrupted_section( mutex, sigset ) vmstat_leave( (mutex), (sigset) )
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 3a64d0cf..282fb9d4 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -294,6 +294,7 @@ static const BYTE VIRTUAL_Win32Flags[16] =
+ 
+ static struct wine_rb_tree views_tree;
+ static pthread_mutex_t virtual_mutex;
++#include "victory_vmstat.h"
+ 
+ static const UINT page_shift = 12;
+ static const UINT_PTR page_mask = 0xfff;
+@@ -4926,7 +4927,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+     char *page = ROUND_ADDR( addr, host_page_mask );
+     BYTE vprot;
+ 
+-    mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
++    vmstat_lock( &virtual_mutex, __func__ );  /* no need for signal masking inside signal handler */
+     vprot = get_host_page_vprot( page );
+ 
+ #ifdef __APPLE__
+@@ -4972,7 +4973,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+                 ret = STATUS_SUCCESS;
+         }
+     }
+-    mutex_unlock( &virtual_mutex );
++    vmstat_unlock( &virtual_mutex );
+     rec->ExceptionCode = ret;
+     return ret;
+ }
+@@ -7177,6 +7178,32 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
+         char *addr = base;
+         char *end = addr + size;
+ 
++        /* VIctory: the kernel keeps the write watches (userfaultfd, asynchronous write
++         * protection), and PAGEMAP_SCAN reads and resets them under the kernel's own locks.
++         * Nothing of ours is needed once the range is known to be watched, so the scan runs
++         * without virtual_mutex: held, every other thread's protection change, fault, mapping
++         * and query waited for it, 80-110 ms a frame for a title that asks some 200 times a
++         * frame over 1.6 GB. A range freed meanwhile is the caller's race, as on Windows.
++         * VICTORY_WW_LOCKED=1: scanned under the lock, as before. VICTORY_WW_AB=<file>: under
++         * the lock while that file is there (looked at every 256 calls), for measurements. */
++        static int unlocked = -1;
++        static const char *ab;
++        static unsigned int calls;
++        if (unlocked < 0)
++        {
++            unlocked = !getenv( "VICTORY_WW_LOCKED" ) || strcmp( getenv( "VICTORY_WW_LOCKED" ), "1" );
++            ab = getenv( "VICTORY_WW_AB" );
++        }
++        if (ab && !(calls++ & 255)) unlocked = access( ab, F_OK ) != 0;
++        if (unlocked && use_kernel_writewatch && !(flags & WRITE_WATCH_FLAG_RESET && enable_write_exceptions))
++        {
++            vmstat_unlock( &virtual_mutex );
++            kernel_get_write_watches( base, size, addresses, count, flags & WRITE_WATCH_FLAG_RESET );
++            *granularity = page_size;
++            pthread_sigmask( SIG_SETMASK, &sigset, NULL );
++            return status;
++        }
++
+         if (use_kernel_writewatch)
+             kernel_get_write_watches( base, size, addresses, count, flags & WRITE_WATCH_FLAG_RESET );
+         else

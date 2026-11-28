@@ -500,6 +500,95 @@ impl Module {
         self.blocks[block].term = Some(t);
     }
 
+    /// Gives each loop header one back edge: those of a header with more
+    /// branch to a latch of their own, which branches back, its phis taking
+    /// what they brought to the header's (LLVM's loops, and so DXC's, have
+    /// one). [`super::single_latch`].
+    pub fn single_latches(&mut self) {
+        let n = self.blocks.len();
+        let succs = |m: &Self, b: usize| successors(m.blocks[b].term);
+        let mut seen = vec![false; n];
+        let mut post = Vec::new();
+        let mut stack = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some(top) = stack.last_mut() {
+            let (b, k) = *top;
+            top.1 += 1;
+            match succs(self, b).get(k) {
+                Some(&s) if !seen[s] => {
+                    seen[s] = true;
+                    stack.push((s, 0));
+                }
+                Some(_) => {}
+                None => {
+                    post.push(b);
+                    stack.pop();
+                }
+            }
+        }
+        let mut pos = vec![usize::MAX; n];
+        for (k, &b) in post.iter().rev().enumerate() {
+            pos[b] = k;
+        }
+        // Back edges: to a block no later in reverse postorder (the graphs are reducible).
+        let mut back: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for &u in post.iter().rev() {
+            for &h in succs(self, u).iter() {
+                if pos[h] <= pos[u] {
+                    let from = back.entry(h).or_default();
+                    if !from.contains(&u) {
+                        from.push(u);
+                    }
+                }
+            }
+        }
+        for (h, from) in back {
+            if from.len() < 2 {
+                continue;
+            }
+            let latch = self.new_block();
+            for &u in &from {
+                let to = |t: usize| if t == h { latch } else { t };
+                self.blocks[u].term = match self.blocks[u].term {
+                    Some(Term::Br(t)) => Some(Term::Br(to(t))),
+                    Some(Term::CondBr(c, t, f)) => Some(Term::CondBr(c, to(t), to(f))),
+                    other => other,
+                };
+            }
+            self.blocks[latch].term = Some(Term::Br(h));
+            for i in self.blocks[h].phis.clone() {
+                let Op::Phi(incoming) = &self.insts[i as usize].op else { continue };
+                let (latched, mut rest): (Vec<_>, Vec<_>) =
+                    incoming.iter().copied().partition(|(_, b)| from.contains(b));
+                if latched.is_empty() {
+                    continue;
+                }
+                let ty = self.insts[i as usize].ty;
+                let merged = self.phi(latch, ty);
+                self.set_phi(merged, latched);
+                rest.push((merged, latch));
+                self.insts[i as usize].op = Op::Phi(rest);
+            }
+        }
+    }
+
+    /// The function's blocks, one a line: `<block> <instructions> <phis> -> <successors>`
+    /// (`ret`; `?` for a block left without a terminator).
+    fn cfg_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for (b, block) in self.blocks.iter().enumerate() {
+            let to = match block.term {
+                Some(Term::Br(t)) => t.to_string(),
+                Some(Term::CondBr(_, t, f)) => format!("{t} {f}"),
+                Some(Term::Ret) => "ret".into(),
+                None => "?".into(),
+            };
+            let _ = writeln!(out, "{b} {} {} -> {to}", block.body.len(), block.phis.len());
+        }
+        out
+    }
+
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
@@ -550,6 +639,9 @@ impl Module {
     }
 
     pub fn write(&self) -> Vec<u8> {
+        if cfg_wanted() {
+            LAST_CFG.with(|c| *c.borrow_mut() = Some(self.cfg_text()));
+        }
         let mut w = Writer::default();
         w.bytes(b"BC\xC0\xDE");
         w.enter(MODULE_BLOCK, 3);
@@ -1065,6 +1157,53 @@ mod tests {
         assert_eq!(signed(2), 4);
     }
 
+    /// A loop whose header has two back edges (from both arms of a branch in
+    /// its body) gets one latch they branch to: the header then has one back
+    /// edge, and its phi takes the latch's phi of what the two brought.
+    #[test]
+    fn a_loop_with_two_back_edges_gets_one_latch() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let void = m.void();
+        let main_ty = m.func_ty(void, vec![]);
+        m.function("main", main_ty, None, true);
+        let (entry, header, body, left, right, exit) =
+            (m.new_block(), m.new_block(), m.new_block(), m.new_block(), m.new_block(), m.new_block());
+        m.terminate(entry, Term::Br(header));
+        let x = m.phi(header, i32t);
+        let one = m.i32(1);
+        let more = m.cmp(header, pred::EQ, x, one);
+        m.terminate(header, Term::CondBr(more, body, exit));
+        let side = m.cmp(body, pred::EQ, x, one);
+        m.terminate(body, Term::CondBr(side, left, right));
+        let (a, b) = (m.i32(2), m.i32(3));
+        m.terminate(left, Term::Br(header));
+        m.terminate(right, Term::Br(header));
+        m.terminate(exit, Term::Ret);
+        let zero = m.i32(0);
+        m.set_phi(x, vec![(zero, entry), (a, left), (b, right)]);
+
+        m.single_latches();
+        let latch = m.blocks.len() - 1;
+        assert_eq!(latch, exit + 1, "one block added");
+        assert!(matches!(m.blocks[left].term, Some(Term::Br(t)) if t == latch));
+        assert!(matches!(m.blocks[right].term, Some(Term::Br(t)) if t == latch));
+        assert!(matches!(m.blocks[latch].term, Some(Term::Br(t)) if t == header));
+        let V::Inst(i) = x else { unreachable!() };
+        let Op::Phi(incoming) = &m.insts[i as usize].op else { unreachable!() };
+        assert_eq!(incoming.len(), 2);
+        assert_eq!(incoming[0], (zero, entry));
+        let (merged, from) = incoming[1];
+        assert_eq!(from, latch);
+        let V::Inst(j) = merged else { unreachable!() };
+        let Op::Phi(latched) = &m.insts[j as usize].op else { unreachable!() };
+        assert_eq!(latched, &vec![(a, left), (b, right)]);
+        // A second pass finds nothing to do, and the module still writes.
+        m.single_latches();
+        assert_eq!(m.blocks.len(), latch + 1);
+        assert!(!m.write().is_empty());
+    }
+
     /// A structured shader's shape: `stages` if/else diamonds in a row, each
     /// merge with one phi per register (as the lowering makes them), then a
     /// loop, and a tail that reads only the first `read` registers.
@@ -1276,4 +1415,21 @@ mod tests {
             );
         }
     }
+}
+
+/// `VICTORY_EMIT_CFG=1`: each module written keeps its blocks' graph for
+/// [`take_last_cfg`] (`victory translate --list` with `VICTORY_EMIT_DUMP`
+/// writes it beside the shader).
+fn cfg_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_EMIT_CFG").is_some_and(|v| v == "1"))
+}
+
+thread_local! {
+    static LAST_CFG: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The graph of the last module this thread wrote (see [`cfg_wanted`]).
+pub fn take_last_cfg() -> Option<String> {
+    LAST_CFG.with(|c| c.borrow_mut().take())
 }

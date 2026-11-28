@@ -119,6 +119,7 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
+pub use bitcode::take_last_cfg;
 pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
@@ -410,6 +411,15 @@ fn parse_loop_limit(value: Option<&str>) -> u32 {
         Some(n) if n > 0 => n,
         _ => lower::LOOP_LIMIT,
     }
+}
+
+/// `VICTORY_SINGLE_LATCH=1` (`scripts/linux/play.sh` sets it): every loop of
+/// the emitted DXIL has one back edge ([`bitcode::Module::single_latches`]).
+/// vkd3d-proton's DXIL to SPIR-V (under Wine) recursed without end on every
+/// loop with several, whatever its stack: the title's shadow tracers never got
+/// a pipeline, and interiors and hair went dark (2026-11-28).
+pub fn single_latch() -> bool {
+    std::env::var_os("VICTORY_SINGLE_LATCH").is_some_and(|v| v == "1")
 }
 
 /// A translated shader and what the host binds for it.

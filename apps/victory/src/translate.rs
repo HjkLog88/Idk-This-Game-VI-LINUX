@@ -717,18 +717,23 @@ fn check(
         let hash = blake3::hash(format!("{shader:?}").as_bytes()).to_hex();
         t.lines.push(format!("{}  emitted {}", label(), &hash[..16]));
     }
-    // `VICTORY_EMIT_DUMP` with `--list`: every emitted shader as a file.
+    // `VICTORY_EMIT_DUMP` with `--list`: every emitted shader as a file
+    // (`VICTORY_EMIT_DUMP_ONLY=a,b`: those whose line holds one of these).
+    let only = std::env::var("VICTORY_EMIT_DUMP_ONLY").unwrap_or_default();
     if t.list
         && let Ok(dir) = std::env::var("VICTORY_EMIT_DUMP")
+        && (only.is_empty() || only.split(',').any(|o| label().contains(o)))
     {
         let name: String = label()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let _ = std::fs::write(
-            format!("{dir}/{}.dxil", &name[name.len().saturating_sub(100)..]),
-            &shader.dxil,
-        );
+        let name = &name[name.len().saturating_sub(100)..];
+        let _ = std::fs::write(format!("{dir}/{name}.dxil"), &shader.dxil);
+        // `VICTORY_EMIT_CFG=1`: its blocks' graph beside it.
+        if let Some(cfg) = emit::take_last_cfg() {
+            let _ = std::fs::write(format!("{dir}/{name}.cfg"), cfg);
+        }
     }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {

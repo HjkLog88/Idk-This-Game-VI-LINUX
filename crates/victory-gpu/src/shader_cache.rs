@@ -81,6 +81,10 @@ fn build() -> [u8; 32] {
             "VICTORY_THREAD_TICKET",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
+            // One latch per loop (`scripts/linux/play.sh`): without it here a run with it
+            // was served the translations cached without it, on whose loops
+            // vkd3d-proton's DXIL to SPIR-V overflows its stack.
+            "VICTORY_SINGLE_LATCH",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

@@ -88,7 +88,9 @@ esac
 # Pipelines the driver has not made before are slow under Wine (each concurrently running process of the
 # preload kept its own NVIDIA cache file, the title reads one): the layer's limit of two slow ones at once
 # left hundreds queued behind them and their draws dropped. Before any of the user's own --set.
-play=(--set VICTORY_PIPELINE_SLOW=0 "${play[@]}")
+# vkd3d-proton's DXIL to SPIR-V recursed without end on every loop with several back edges (the title's shadow
+# tracers: no pipeline, dark interiors and hair): one latch per loop in the DXIL the layer emits.
+play=(--set VICTORY_PIPELINE_SLOW=0 --set VICTORY_SINGLE_LATCH=1 "${play[@]}")
 [[ -n "$thin" ]] && play+=(--set "VICTORY_THIN_THREADS=$thin")
 if [[ -n "$timeline" ]]; then
     [[ "$build" == diag ]] || { echo "--timeline needs --build diag" >&2; exit 2; }

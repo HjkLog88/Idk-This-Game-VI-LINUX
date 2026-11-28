@@ -261,6 +261,17 @@ thread_local! {
 fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    // A placeholder and the views in it are never write-watched (xmem), so
+    // the kernel would refuse. Under Wine that refusal still waits its turn
+    // at the one lock all of Wine's memory calls take, behind the askings,
+    // protection changes, faults and mappings of every other thread: 157 to
+    // 167 refusals a frame in the prologue (run 16, 2026-11-28).
+    // `VICTORY_ASK_PLACEHOLDERS=1` asks, as before.
+    if in_placeholder(first * PAGE, last * PAGE) {
+        #[cfg(feature = "diagnostics")]
+        tally(13, 1);
+        return None;
+    }
     FOUND.with(|found| {
         let mut found = found.borrow_mut();
         let mut count = (last - first) * PAGE / KERNEL_PAGE;
@@ -1440,6 +1451,23 @@ fn placeholders_freed(at: usize, len: usize) {
     }
 }
 
+/// Whether `[start, end)` touches a range the runtime reserved as a
+/// placeholder ([`PLACEHOLDERS`]: under Wine only, empty elsewhere), where
+/// the kernel refuses to say what was written ([`kernel_written`]).
+fn in_placeholder(start: usize, end: usize) -> bool {
+    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ASK.get_or_init(|| std::env::var_os("VICTORY_ASK_PLACEHOLDERS").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    overlaps(&PLACEHOLDERS.read().unwrap_or_else(|e| e.into_inner()), start, end)
+}
+
+/// Whether `[start, end)` overlaps a range of `ranges` (start to end, none
+/// touching another).
+fn overlaps(ranges: &BTreeMap<usize, usize>, start: usize, end: usize) -> bool {
+    ranges.range(..end).next_back().is_some_and(|(_, &e)| e > start)
+}
+
 /// [`placeholder`] under Wine: in a range the runtime reserved as a
 /// placeholder, and reserved with no access there now (a view or an
 /// allocation in its place has its own protection). Wine's
@@ -1528,7 +1556,7 @@ fn published(start: usize, end: usize) -> bool {
 /// about holes; kernel askings refused; nanoseconds in kernel askings; the
 /// 4 KiB pages they found written.
 #[cfg(feature = "diagnostics")]
-static ASKS: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+static ASKS: [std::sync::atomic::AtomicU64; 14] = [const { std::sync::atomic::AtomicU64::new(0) }; 14];
 
 #[cfg(feature = "diagnostics")]
 fn tally(what: usize, n: u64) {
@@ -1537,7 +1565,7 @@ fn tally(what: usize, n: u64) {
 
 /// [`ASKS`], taken.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn asks() -> [u64; 13] {
+pub(crate) fn asks() -> [u64; 14] {
     std::array::from_fn(|i| ASKS[i].swap(0, std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -3345,6 +3373,20 @@ mod parts_tests {
         // A page never written before: what was not named was never written.
         assert_eq!(j.note(9, 0b100, 9), 0);
         assert_eq!(j.parts_since(9, 5), 0b100);
+    }
+
+    #[test]
+    fn a_range_touching_a_placeholder_overlaps_it() {
+        let ranges = BTreeMap::from([(0x1000, 0x3000), (0x8000, 0x9000)]);
+        assert!(overlaps(&ranges, 0x1000, 0x2000));
+        assert!(overlaps(&ranges, 0x0800, 0x1001));
+        assert!(overlaps(&ranges, 0x2fff, 0x5000));
+        assert!(overlaps(&ranges, 0x0000, 0xa000));
+        assert!(overlaps(&ranges, 0x8800, 0x8900));
+        assert!(!overlaps(&ranges, 0x0000, 0x1000));
+        assert!(!overlaps(&ranges, 0x3000, 0x8000));
+        assert!(!overlaps(&ranges, 0x9000, 0xa000));
+        assert!(!overlaps(&BTreeMap::new(), 0, usize::MAX));
     }
 }
 

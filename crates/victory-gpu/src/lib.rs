@@ -108,6 +108,8 @@ mod upload;
 #[cfg(windows)]
 mod watch;
 #[cfg(windows)]
+pub mod wine;
+#[cfg(windows)]
 mod texback;
 
 #[cfg(windows)]

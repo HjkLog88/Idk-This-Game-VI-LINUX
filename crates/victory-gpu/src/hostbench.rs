@@ -15,7 +15,7 @@
 //!
 //! Each line: nanoseconds a call, the median of five rounds of about 20 ms.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::time::{Duration, Instant};
@@ -73,40 +73,10 @@ fn once(name: &'static str, calls: u64, body: impl FnOnce()) -> Line {
     }
 }
 
-/// Wine's version and the host's system, if this runs under Wine.
-pub fn wine() -> Option<String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    // SAFETY: ntdll is always loaded; the names are NUL-terminated; Wine's
-    // exports take and give C strings that live as long as the process.
-    unsafe {
-        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-        if ntdll.is_null() {
-            return None;
-        }
-        let version = GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast())?;
-        let version: extern "C" fn() -> *const c_char = std::mem::transmute(version);
-        let mut text = CStr::from_ptr(version()).to_string_lossy().into_owned();
-        if let Some(host) = GetProcAddress(ntdll, c"wine_get_host_version".as_ptr().cast()) {
-            let host: extern "C" fn(*mut *const c_char, *mut *const c_char) =
-                std::mem::transmute(host);
-            let (mut system, mut release) = (std::ptr::null(), std::ptr::null());
-            host(&mut system, &mut release);
-            if !system.is_null() && !release.is_null() {
-                text += &format!(
-                    " on {} {}",
-                    CStr::from_ptr(system).to_string_lossy(),
-                    CStr::from_ptr(release).to_string_lossy()
-                );
-            }
-        }
-        Some(text)
-    }
-}
-
 /// The measurements whose names contain `only` (all without it), as lines.
 pub fn run(only: Option<&str>) -> Vec<String> {
     let wanted = |name: &str| only.is_none_or(|o| name.contains(o));
-    let mut out = vec![match wine() {
+    let mut out = vec![match crate::wine::version() {
         Some(w) => format!("host: Wine {w}"),
         None => "host: Windows (not Wine)".to_owned(),
     }];

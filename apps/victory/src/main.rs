@@ -432,6 +432,11 @@ fn main() -> Result<()> {
     if let Command::Play(options) = &cli.command {
         // (Read before `prepare` clears the `VICTORY_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
+        // The F1 menu's restart under Wine starts this at once and has it wait here for the run
+        // before it to end (on Windows PowerShell waits before starting it).
+        if let Some(ms) = std::env::var("VICTORY_START_DELAY_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms.min(30_000)));
+        }
         let done = play::prepare(options).and_then(|ready| {
             if preload {
                 play::preload(&ready.exe);

@@ -293,6 +293,48 @@ fn new_console(command_line: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Starts `program` again with the arguments PowerShell would take from `args`
+/// (`VICTORY_MENU_ARGS`), in this console: `VICTORY_START_DELAY_MS` later, and with
+/// `VICTORY_PRELOAD=1` for `preload`. Under Wine, where PowerShell does nothing.
+fn start_again(program: &str, args: &str, preload: bool) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(program);
+    command.args(powershell_words(args)).env("VICTORY_START_DELAY_MS", "3000");
+    if preload {
+        command.env("VICTORY_PRELOAD", "1");
+    }
+    command.spawn().map(drop)
+}
+
+/// The words of PowerShell arguments: apart where there are blanks, and a part in single
+/// quotes as it is, a doubled quote in it one quote (what `restart_args` of `victory
+/// play` and `quoted` write).
+fn powershell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut word = String::new();
+        while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+            if c != '\'' {
+                word.push(c);
+                continue;
+            }
+            loop {
+                match chars.next() {
+                    Some('\'') if chars.next_if_eq(&'\'').is_some() => word.push('\''),
+                    Some('\'') | None => break,
+                    Some(c) => word.push(c),
+                }
+            }
+        }
+        words.push(word);
+    }
+    words
+}
+
 /// Whether a change of `item` shows at once. Frame generation does when this run started with
 /// it ready (the launcher asks for that whenever Streamline is there).
 fn live(item: &Item) -> bool {
@@ -720,7 +762,8 @@ impl Menu {
             self.note = "SAVED. START THE LAUNCHER AGAIN YOURSELF".to_owned();
             return;
         };
-        let play = play.to_string_lossy().replace('\'', "''");
+        let program = play.to_string_lossy().into_owned();
+        let play = program.replace('\'', "''");
         let args = get("VICTORY_MENU_ARGS");
         // The preload is asked by VICTORY_PRELOAD=1, which both launchers read (victory.exe's is
         // `--preload`, the script's `-Preload`: the script's flag given to victory.exe was refused,
@@ -730,9 +773,17 @@ impl Menu {
             "Start-Sleep 3; {}& '{play}' {args}; if ($LASTEXITCODE) {{ Read-Host 'The start failed (see above). Press Enter to close this window' }}",
             if preload { "$env:VICTORY_PRELOAD='1'; " } else { "" }
         );
-        match new_console(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", command.replace('"', "\\\""))) {
+        let started = if crate::wine::under() {
+            // Wine's powershell.exe is a stub that runs nothing: this run ended and no other
+            // began (2026-11-28). The program is started again by itself, in this console, and
+            // waits its three seconds there (`VICTORY_START_DELAY_MS`, read by `victory play`).
+            start_again(&program, &args, preload)
+        } else {
+            new_console(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", command.replace('"', "\\\"")))
+        };
+        match started {
             Ok(()) => {
-                tracing::info!(command, preload, "settings menu: restarting");
+                tracing::info!(command, preload, wine = crate::wine::under(), "settings menu: restarting");
                 // Ended at once: std::process::exit runs the DLLs' unloading, which with
                 // Streamline loaded did not come back (a windowless leftover process).
                 // SAFETY: this process, with nothing of its own left to save.
@@ -1019,6 +1070,18 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under Wine the restart reads back the words `victory play` wrote for PowerShell.
+    #[test]
+    fn powershell_words_are_read_back_as_written() {
+        let args = r"play 'D:\Game Dir\game_scarlett_master.exe' --res '1440' --dlss 'off' --set 'VICTORY_X=it''s'";
+        assert_eq!(
+            powershell_words(args),
+            ["play", r"D:\Game Dir\game_scarlett_master.exe", "--res", "1440", "--dlss", "off", "--set", "VICTORY_X=it's"]
+        );
+        assert_eq!(powershell_words("  "), Vec::<String>::new());
+        assert_eq!(powershell_words("a''b ''"), ["ab", ""]);
+    }
 
     /// A mark that lands ends the warm-up; one that cannot (here, beside a
     /// file of the same name) does not: the launcher arms a new warm-up

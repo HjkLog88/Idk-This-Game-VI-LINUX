@@ -706,6 +706,82 @@ fn d3d12(wanted: &dyn Fn(&str) -> bool, lines: &mut Vec<Line>) -> windows::core:
                 }
             }));
         }
+        // Memory the CPU writes and reads through a map, of each kind the layer's host copies
+        // use: a call is one MB (copies of title memory go into upload and custom heaps; what
+        // shaders wrote comes back through read-back ones).
+        let heaps = [
+            ("upload", D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() }, D3D12_RESOURCE_STATE_GENERIC_READ),
+            ("readback", D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() }, D3D12_RESOURCE_STATE_COPY_DEST),
+            (
+                "custom_write_back",
+                D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_CUSTOM,
+                    CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                    MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                    ..Default::default()
+                },
+                D3D12_RESOURCE_STATE_COMMON,
+            ),
+            (
+                "custom_write_combine",
+                D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_CUSTOM,
+                    CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+                    MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                    ..Default::default()
+                },
+                D3D12_RESOURCE_STATE_COMMON,
+            ),
+        ];
+        const MB: usize = 1 << 20;
+        let source = vec![0x5au8; 64 * MB];
+        let mut sink = vec![0u8; 64 * MB];
+        for (kind, properties, state) in &heaps {
+            let write_name: &'static str = Box::leak(format!("map_write_1mb_{kind}").into_boxed_str());
+            let read_name: &'static str = Box::leak(format!("map_read_1mb_{kind}").into_boxed_str());
+            if !wanted(write_name) && !wanted(read_name) {
+                continue;
+            }
+            let mut r: Option<ID3D12Resource> = None;
+            if device
+                .CreateCommittedResource(properties, D3D12_HEAP_FLAG_NONE, &buffer_desc(64 << 20, D3D12_RESOURCE_FLAG_NONE), *state, None, &mut r)
+                .is_err()
+            {
+                continue;
+            }
+            let Some(r) = r else { continue };
+            let mut at = std::ptr::null_mut();
+            if r.Map(0, None, Some(&mut at)).is_err() || at.is_null() {
+                continue;
+            }
+            let at = at.cast::<u8>();
+            // Every page touched once first: what is timed is the memory, not its first faults.
+            std::ptr::copy_nonoverlapping(source.as_ptr(), at, 64 * MB);
+            if wanted(write_name) {
+                lines.push(time(write_name, |n| {
+                    for i in 0..n as usize {
+                        std::ptr::copy_nonoverlapping(source.as_ptr().add(i % 64 * MB), at.add(i % 64 * MB), MB);
+                    }
+                }));
+            }
+            if wanted(read_name) {
+                lines.push(time(read_name, |n| {
+                    for i in 0..n as usize {
+                        std::ptr::copy_nonoverlapping(at.add(i % 64 * MB), sink.as_mut_ptr().add(i % 64 * MB), MB);
+                    }
+                    black_box(&sink);
+                }));
+            }
+            r.Unmap(0, None);
+        }
+        if wanted("map_write_1mb_plain_memory") {
+            lines.push(time("map_write_1mb_plain_memory", |n| {
+                for i in 0..n as usize {
+                    std::ptr::copy_nonoverlapping(source.as_ptr().add(i % 64 * MB), sink.as_mut_ptr().add(i % 64 * MB), MB);
+                }
+                black_box(&sink);
+            }));
+        }
         if wanted("cbv_vary") {
             let address = buffer.GetGPUVirtualAddress();
             lines.push(time("cbv_vary", |n| {

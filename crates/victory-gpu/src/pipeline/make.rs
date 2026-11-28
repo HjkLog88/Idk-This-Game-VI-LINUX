@@ -648,43 +648,100 @@ fn workers() -> bool {
         tracing::info!(workers, "pipeline workers");
         let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
         for i in 0..workers + screens {
-            let screens_only = i >= workers;
-            let spawned = std::thread::Builder::new()
-                .name(format!("victory-pipelines-{i}"))
-                .spawn(move || {
-                    // Below the title's own threads (loading, recording),
-                    // and the streaming one, which is below normal itself
-                    // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
-                    let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
-                        use windows::Win32::System::Threading::*;
-                        let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
-                        let _ = SetThreadPriority(GetCurrentThread(), priority);
-                    }
-                    loop {
-                        let p = next(screens_only);
-                        p.make();
-                        if p.was_slow.load(Ordering::Relaxed) {
-                            let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-                            queue.slow_now -= 1;
-                            AVAILABLE.notify_all();
-                        }
-                        if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
-                            drained();
-                        } else {
-                            super::library::save(false);
-                        }
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "no pipeline worker");
-            } else {
-                running = true;
-            }
+            running |= spawn_worker(i >= workers);
+        }
+        if running && !hang_limit().is_zero() {
+            let _ = std::thread::Builder::new().name("victory-pipelines-keeper".into()).spawn(keeper);
         }
         running
     })
+}
+
+/// Each worker's slot: whether it takes passes over the screen alone, and
+/// since when it is making the pipeline it is at (`None`: between them).
+static BUSY: Mutex<Vec<(bool, Option<Instant>)>> = Mutex::new(Vec::new());
+
+/// Workers started in place of stuck ones ([`keeper`]), at most [`MORE_WORKERS`].
+static ADDED: AtomicU64 = AtomicU64::new(0);
+const MORE_WORKERS: u64 = 64;
+
+/// Starts a worker in a new slot of [`BUSY`]. Whether it started.
+fn spawn_worker(screens_only: bool) -> bool {
+    let slot = {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        busy.push((screens_only, None));
+        busy.len() - 1
+    };
+    let set = move |since: Option<Instant>| BUSY.lock().unwrap_or_else(|e| e.into_inner())[slot].1 = since;
+    let spawned = std::thread::Builder::new()
+        .name(format!("victory-pipelines-{slot}"))
+        .spawn(move || {
+            // Below the title's own threads (loading, recording),
+            // and the streaming one, which is below normal itself
+            // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
+            let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            // SAFETY: a plain call on our own thread.
+            unsafe {
+                use windows::Win32::System::Threading::*;
+                let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                let _ = SetThreadPriority(GetCurrentThread(), priority);
+            }
+            loop {
+                let p = next(screens_only);
+                set(Some(Instant::now()));
+                p.make();
+                set(None);
+                if p.was_slow.load(Ordering::Relaxed) {
+                    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                    queue.slow_now -= 1;
+                    AVAILABLE.notify_all();
+                }
+                if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    drained();
+                } else {
+                    super::library::save(false);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "no pipeline worker");
+        return false;
+    }
+    true
+}
+
+/// Under Wine, a worker making one pipeline for longer than [`hang_limit`]
+/// has another started in its place: one the compiler hangs on, or whose
+/// thread it ended (vkd3d-proton's DXIL to SPIR-V recurses without end on
+/// some 38 of the title's compute pipelines, the shadow tracers among them,
+/// even on a 2 GB stack: the thread overflows it and ends, the pipeline is
+/// never made). 7 of 8 workers went so in the first minutes of a run, and
+/// one was left to make all the others (2026-11-28).
+fn keeper() {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let stuck: Vec<bool> = {
+            let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            busy.iter_mut()
+                .filter(|(_, since)| since.is_some_and(|t| t.elapsed() > hang_limit()))
+                // (Replaced once: back from it after all, it goes on as one more.)
+                .map(|(screens_only, since)| {
+                    *since = None;
+                    *screens_only
+                })
+                .collect()
+        };
+        for screens_only in stuck {
+            if ADDED.fetch_add(1, Ordering::Relaxed) >= MORE_WORKERS {
+                return;
+            }
+            tracing::warn!(
+                seconds = hang_limit().as_secs(),
+                "a pipeline worker is stuck on one pipeline (or its thread ended): another takes its place"
+            );
+            spawn_worker(screens_only);
+        }
+    }
 }
 
 /// The most pipelines waiting at once since the workers last ran out.

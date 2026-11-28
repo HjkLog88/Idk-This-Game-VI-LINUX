@@ -384,6 +384,17 @@ enum Command {
         #[arg(long)]
         present: bool,
     },
+    /// Measure what the host's primitives the layer leans on cost here, one
+    /// at a time and without the title: memory queries and protection, the
+    /// write watch, exceptions, the heap, waits, and on a D3D12 device views,
+    /// descriptor copies, list calls and a submission's round trip. Under
+    /// Wine they are Wine's and vkd3d-proton's (docs/linux.md).
+    #[cfg(windows)]
+    HostBench {
+        /// Only the measurements whose names contain this.
+        #[arg(long)]
+        only: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -538,6 +549,13 @@ fn main() -> Result<()> {
                 .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
                 .ok_or_else(|| anyhow::anyhow!("--output {output}: not <width>x<height>"))?;
             for line in victory_hle::streamline::check(size, device || present, present) {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        Command::HostBench { only } => {
+            for line in victory_hle::hostbench::run(only.as_deref()) {
                 println!("{line}");
             }
             Ok(())

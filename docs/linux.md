@@ -61,3 +61,31 @@ THIN 22,8 мкс/вызов, игра ждёт у present 230 мс, видеок
 
 Один сейв, одно место, 60-90 с после загрузки, один переключатель за раз. Каждый прогон — отдельный лог;
 сравнение — `logstat.py --csv` по ним. Разница меньше 5 % — шум.
+
+## Цена примитивов: `victory host-bench`
+
+Без игры, за минуту: что стоят под этим Wine и vkd3d-proton примитивы, на которые опирается слой (память,
+write watch, исключения, heap, ожидания, view и дескрипторы D3D12, запись списков, submit). Удобно сравнивать
+версии Proton и переключатели (`VKD3D_CONFIG`, ntsync или fsync). Результаты и выводы:
+[linux-findings.md](linux-findings.md).
+
+```sh
+cd ~/mnt/Game && WINEPREFIX=~/.local/share/victory-proton/pfx WINEDEBUG=-all \
+  WINEDLLOVERRIDES="d3d12,d3d12core,dxgi,d3d11,d3d10core,d3d9,nvapi64,nvofapi64,d3dcompiler_47=n" \
+  ~/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64/files/bin/wine ./victory-linux.exe host-bench
+# --only virtual_query: только эти строки
+```
+
+## Таймлайн (diag-сборка)
+
+Где уходит кадр, по потокам: свои участки слоя, ожидания и кто их будит, долгие вызовы ядра по адресному
+пространству (`VirtualQuery`, `GetWriteWatch`, `VirtualProtect`), время карты.
+
+```sh
+scripts/linux/build.sh diag --install
+scripts/linux/play.sh --build diag --timeline 120+180,3    # по 3 кадра на 120-й и 180-й секунде
+```
+
+Файлы ложатся в `~/victory-linux-traces`: `timeline-*.json` (Chrome trace, для Perfetto) и рядом `.txt` с цепочкой
+работы и ожиданий каждого кадра. Время отсчитывается от создания устройства: к этому моменту нужно стоять в
+сцене (тот же сейв и место, что и для `logstat.py`).

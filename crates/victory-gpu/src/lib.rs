@@ -44,6 +44,9 @@ mod book;
 mod heap_marks;
 #[cfg(windows)]
 mod host;
+/// What the host's primitives cost here (`victory host-bench`).
+#[cfg(windows)]
+pub mod hostbench;
 /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
 /// (read by the input module).
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

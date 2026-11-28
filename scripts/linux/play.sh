@@ -14,6 +14,9 @@
 #   scripts/linux/play.sh --wayland                Wine's Wayland driver instead of XWayland (no DISPLAY)
 #   scripts/linux/play.sh --mangohud               MangoHud overlay
 #   scripts/linux/play.sh --no-gamemode            without gamemoderun
+#   scripts/linux/play.sh --build diag --timeline 90+150,3
+#                                                  diagnostics timelines (VICTORY_TIMELINE): 3 frames at 90 s and
+#                                                  at 150 s, into ~/victory-linux-traces (VICTORY_LINUX_TRACES)
 #   scripts/linux/play.sh --dry-run                show what would run
 #   scripts/linux/play.sh -- --dlss off --set VICTORY_LEAVE_OUT=
 #
@@ -32,6 +35,7 @@ vkd3d_debug=none
 sync=ntsync
 wayland=""
 mangohud=""
+timeline=""
 gamemode=1
 dry=""
 play=()
@@ -45,10 +49,11 @@ while (($#)); do
         --sync) sync="$2"; shift ;;
         --wayland) wayland=1 ;;
         --mangohud) mangohud=1 ;;
+        --timeline) timeline="$2"; shift ;;
         --no-gamemode) gamemode="" ;;
         --dry-run) dry=1 ;;
         --) shift; play=("$@"); break ;;
-        -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (arguments for victory play go after --)" >&2; exit 2 ;;
     esac
     shift
@@ -81,6 +86,14 @@ case "$sync" in
 esac
 [[ -n "$mangohud" ]] && env+=(MANGOHUD=1)
 [[ -n "$thin" ]] && play+=(--set "VICTORY_THIN_THREADS=$thin")
+if [[ -n "$timeline" ]]; then
+    [[ "$build" == diag ]] || { echo "--timeline needs --build diag" >&2; exit 2; }
+    traces="${VICTORY_LINUX_TRACES:-$HOME/victory-linux-traces}"
+    mkdir -p "$traces"
+    # Wine shows the Linux root as Z:.
+    file="Z:$(printf '%s' "$traces/timeline-$(date +%Y%m%d-%H%M%S).json" | tr / '\\')"
+    play+=(--set "VICTORY_TIMELINE=$timeline,$file")
+fi
 
 command=()
 [[ -n "$wayland" ]] && command+=(env -u DISPLAY)

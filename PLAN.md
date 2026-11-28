@@ -1,5 +1,10 @@
 # VIctory-LINUX: план порта (на базе VIctory-NVIDIA / foxhound)
 
+> **Статус (2026-11-28):** этап 0 идёт — сборка на Linux, `play.sh`, `logstat.py`, `host-bench` готовы
+> ([docs/linux.md](docs/linux.md)). Первые замеры ([docs/linux-findings.md](docs/linux-findings.md)) сдвигают
+> приоритеты этапа 2: guard-fault'ов почти нет, исключения и вызовы vkd3d-proton дешёвые, главный подозреваемый —
+> `VirtualQuery` по большим участкам памяти (85 мкс под Wine). Следующий шаг — таймлайн diag-сборки в игре.
+
 ## Контекст
 
 VIctory-NVIDIA — слой совместимости на Rust (около 200 тыс. строк). Он запускает Xbox Series билд

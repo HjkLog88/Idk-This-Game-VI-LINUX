@@ -1473,7 +1473,9 @@ mod tests {
         assert_eq!(run_draw(0.4, 0.6), 255, "depth 0.5 inside [0.4, 0.6] must pass");
     }
 
-    /// Whether `device` runs on DXGI's software adapter (WARP).
+    /// Whether `device` runs on DXGI's software adapter (WARP) or another of
+    /// Microsoft's own (vendor 0x1414: the basic render driver, a virtual
+    /// machine's), not a card.
     fn on_software_adapter(device: &ID3D12Device) -> bool {
         use windows::Win32::Graphics::Dxgi::{
             CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4,
@@ -1483,10 +1485,13 @@ mod tests {
             let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
                 return false;
             };
-            factory
-                .EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())
-                .and_then(|a| a.GetDesc1())
-                .is_ok_and(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0)
+            let Ok(desc) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()).and_then(|a| a.GetDesc1()) else {
+                eprintln!("the device's adapter is not known to DXGI");
+                return false;
+            };
+            let name = String::from_utf16_lossy(&desc.Description);
+            eprintln!("adapter {}: vendor {:#x}, flags {:#x}", name.trim_end_matches('\0'), desc.VendorId, desc.Flags);
+            desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || desc.VendorId == 0x1414
         }
     }
 

@@ -35,6 +35,7 @@ pub mod plan;
 
 pub use plan::Mode;
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
@@ -647,6 +648,15 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     // SAFETY: a NUL-terminated message for the call.
     let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let text = text.trim_end();
+    // A message said again and again is logged the 1st, 10th, 100th... time: under Wine
+    // `setDynamicMFGParams failed` came at every present with frame generation on, 150 lines a
+    // second (2026-11-28).
+    let said = times_said(text);
+    if !power_of_ten(said) {
+        return;
+    }
+    let text = if said > 1 { format!("{text} (said {said} times)") } else { text.to_owned() };
+    let text = text.as_str();
     // (Every plugin in the folder that was not asked for says so.)
     let noise = text.contains("since it is was not requested by the host");
     match kind {
@@ -659,6 +669,28 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
         abi::LOG_WARN if !noise => tracing::warn!(target: "streamline", "{text}"),
         _ => tracing::debug!(target: "streamline", "{text}"),
     }
+}
+
+/// How many times Streamline has said this message, its time and thread left
+/// out (`[time][streamline][level][tid:N][elapsed]file.cpp:line[function] text`).
+fn times_said(text: &str) -> u64 {
+    static SAID: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+    let key = text.splitn(6, ']').nth(5).unwrap_or(text);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    // (Messages with a frame's number in them are each new: kept from growing for good.)
+    if said.len() >= 4096 && !said.contains_key(key) {
+        said.clear();
+    }
+    let n = said.entry(key.to_owned()).or_insert(0);
+    *n += 1;
+    *n
+}
+
+fn power_of_ten(mut n: u64) -> bool {
+    while n >= 10 && n.is_multiple_of(10) {
+        n /= 10;
+    }
+    n == 1
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -2347,5 +2379,20 @@ mod failing_tests {
         assert!(!dlss_failing(89, 89));
         assert!(!dlss_failing(120, 1000));
         assert!(!dlss_failing(500, 600));
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::{power_of_ten, times_said};
+
+    #[test]
+    fn a_message_said_again_is_logged_at_powers_of_ten() {
+        let logged: Vec<u64> = (1..=1000).filter(|&n| power_of_ten(n)).collect();
+        assert_eq!(logged, [1, 10, 100, 1000]);
+        // The same message at another time and thread counts as said again.
+        let at = |t: &str| format!("[{t}][streamline][error][tid:600][9s:308ms:695us]rsync.cpp:660[setDynamicMFGParams] RSYNC: test only");
+        assert_eq!(times_said(&at("18-28-58")), 1);
+        assert_eq!(times_said(&at("18-28-59")), 2);
     }
 }

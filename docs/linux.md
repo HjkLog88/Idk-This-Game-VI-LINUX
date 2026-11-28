@@ -25,6 +25,11 @@ scripts/linux/play.sh -- --dlss off --fps 30 --set VICTORY_X=1   # аргуме�
 scripts/linux/test.sh -p victory-shader     # тесты под Wine
 ```
 
+DLSS и генерация кадров: файлы NVIDIA (Streamline, ~70 МБ, лицензии NVIDIA) ставит
+`python3 -I scripts/linux/get-dlss.py` в `%LOCALAPPDATA%\victory\nvidia-sdk` префикса. `play.sh` делает это сам,
+если DLSS выбран в F1 (или спрашивает один раз при `--dlss` не `off`): под Wine слой их скачать не может.
+Режим меняется в F1, сохраняется сразу и применяется при следующем запуске.
+
 `build.sh diag --install` даёт `victory-linux-diag.exe` (`play.sh --build diag`), `build.sh linuxprof` — release
 с frame pointers для `perf`. Пути: `VICTORY_LINUX_GAME`, `VICTORY_PREFIX`, `VICTORY_PROTON`.
 

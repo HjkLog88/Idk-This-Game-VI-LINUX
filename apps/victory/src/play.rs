@@ -435,6 +435,13 @@ const LOG_PREFIX: &str = "victory-nvidia-play-";
 
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
+    // Wine's powershell.exe is a stub: the Linux side fetches them (scripts/linux/play.sh runs
+    // get-dlss.py when DLSS is picked and they are not there).
+    anyhow::ensure!(
+        !victory_hle::wine::under(),
+        "Under Wine NVIDIA's files come from scripts/linux/get-dlss.py (scripts/linux/play.sh runs it when \
+         DLSS is picked); the title runs without DLSS and frame generation this time"
+    );
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-nvidia-sdks.ps1");
     std::fs::write(&script, FETCH).with_context(|| format!("writing {}", script.display()))?;

@@ -32,6 +32,8 @@ pub use victory_gpu::save_share;
 pub use victory_gpu::reserve_upload_space;
 #[cfg(windows)]
 pub use victory_gpu::hostbench;
+#[cfg(windows)]
+pub use victory_gpu::wine;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

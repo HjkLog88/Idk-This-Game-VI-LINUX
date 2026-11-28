@@ -109,6 +109,32 @@ if [[ -n "$dry" ]]; then
     printf '%s\n' "cd $game" "${env[@]}" "${command[*]}"
     exit 0
 fi
+
+# DLSS needs NVIDIA's files, which the layer fetches with PowerShell, a stub under Wine: they come from
+# get-dlss.py here, as the layer would. Picked in the F1 menu, they are fetched without asking (the menu
+# says so); else asked once (a "no" is kept in nvidia-sdk/declined, as the layer keeps it).
+victory="$prefix/drive_c/users/steamuser/AppData/Local/victory"
+sdk="$victory/nvidia-sdk"
+if [[ ! -f "$sdk/Streamline/bin/x64/sl.interposer.dll" && -z "${VICTORY_STREAMLINE_DIR:-}" ]]; then
+    picked=$(sed -n 's/^VICTORY_MENU_DLSS=\([a-z]*\).*/\1/p' "$victory/victory-settings.txt" 2>/dev/null | tail -1)
+    dlss=quality # victory play's default
+    for ((i = 0; i < ${#play[@]}; i++)); do
+        [[ "${play[i]}" == --dlss ]] && dlss="${play[i + 1]:-}"
+        [[ "${play[i]}" == --dlss=* ]] && dlss="${play[i]#--dlss=}"
+    done
+    if [[ -n "$picked" && "$picked" != off ]]; then
+        echo "DLSS was picked in the F1 menu: fetching NVIDIA's files (theirs, under NVIDIA's licences; about 70 MB, once)."
+        python3 -I "$(dirname "$0")/get-dlss.py" --to "$sdk" || echo "Not fetched: the game runs without DLSS this time."
+    elif [[ -z "$picked" && "$dlss" != off && ! -f "$sdk/declined" && -t 0 ]]; then
+        echo "NVIDIA's DLSS and frame generation files are not here yet: theirs, under NVIDIA's licences, from"
+        read -r -p "github.com/NVIDIA-RTX/Streamline (about 70 MB, once). Download them now? [Y/n] " answer
+        if [[ "${answer,,}" == n* ]]; then
+            mkdir -p "$sdk" && printf 'asked once; scripts/linux/get-dlss.py fetches them\r\n' > "$sdk/declined"
+        else
+            python3 -I "$(dirname "$0")/get-dlss.py" --to "$sdk" || echo "Not fetched: the game runs without DLSS this time."
+        fi
+    fi
+fi
 mkdir -p "$data/nvcache"
 cd "$game"
 echo "logs: $prefix/drive_c/users/steamuser/AppData/Local/victory/logs (scripts/linux/logstat.py sums them up)"

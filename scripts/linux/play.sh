@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Starts the title on Linux: victory-linux.exe (scripts/linux/build.sh --install) beside the title's
+# game_scarlett_master.exe, under GE-Proton's Wine, as `victory play` (the layer's own settings, the F1 menu
+# and the F3 panel). Arguments after -- go to `victory play` (--series-s, --res, --dlss off, --fps,
+# --set VICTORY_X=1, --preload; `victory play --help` lists them).
+#
+#   scripts/linux/play.sh                          release build, the Wine side set as below
+#   scripts/linux/play.sh --build diag             victory-linux-diag.exe
+#   scripts/linux/play.sh --thin-threads 6         threads that translate list calls (the layer's default: 8)
+#   scripts/linux/play.sh --cpus 0-11              only these CPUs (here 0-11 are the fast cores' threads)
+#   scripts/linux/play.sh --vkd3d ''               VKD3D_CONFIG (default: dxr, the configuration that ran)
+#   scripts/linux/play.sh --vkd3d-debug warn       vkd3d-proton's and its shader compiler's warnings on stderr
+#   scripts/linux/play.sh --sync fsync             fsync instead of ntsync
+#   scripts/linux/play.sh --wayland                Wine's Wayland driver instead of XWayland (no DISPLAY)
+#   scripts/linux/play.sh --mangohud               MangoHud overlay
+#   scripts/linux/play.sh --no-gamemode            without gamemoderun
+#   scripts/linux/play.sh --dry-run                show what would run
+#   scripts/linux/play.sh -- --dlss off --set VICTORY_LEAVE_OUT=
+#
+# Paths: VICTORY_LINUX_GAME (default ~/mnt/Game), VICTORY_PREFIX (default ~/.local/share/victory-proton/pfx,
+# the prefix the earlier runs used: its caches, saves and logs are kept), VICTORY_PROTON (default GE-Proton11-14).
+set -euo pipefail
+
+game="${VICTORY_LINUX_GAME:-$HOME/mnt/Game}"
+prefix="${VICTORY_PREFIX:-$HOME/.local/share/victory-proton/pfx}"
+proton="${VICTORY_PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64}"
+build=release
+thin=""
+cpus=""
+vkd3d=dxr
+vkd3d_debug=none
+sync=ntsync
+wayland=""
+mangohud=""
+gamemode=1
+dry=""
+play=()
+while (($#)); do
+    case "$1" in
+        --build) build="$2"; shift ;;
+        --thin-threads) thin="$2"; shift ;;
+        --cpus) cpus="$2"; shift ;;
+        --vkd3d) vkd3d="$2"; shift ;;
+        --vkd3d-debug) vkd3d_debug="$2"; shift ;;
+        --sync) sync="$2"; shift ;;
+        --wayland) wayland=1 ;;
+        --mangohud) mangohud=1 ;;
+        --no-gamemode) gamemode="" ;;
+        --dry-run) dry=1 ;;
+        --) shift; play=("$@"); break ;;
+        -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1 (arguments for victory play go after --)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+exe="victory-linux.exe"
+[[ "$build" != release ]] && exe="victory-linux-$build.exe"
+wine="$proton/files/bin/wine"
+[[ -x "$wine" ]] || { echo "no Wine at $wine (VICTORY_PROTON)" >&2; exit 1; }
+[[ -f "$game/game_scarlett_master.exe" ]] || { echo "no game_scarlett_master.exe in $game (VICTORY_LINUX_GAME)" >&2; exit 1; }
+[[ -f "$game/$exe" ]] || { echo "no $game/$exe: scripts/linux/build.sh $build --install" >&2; exit 1; }
+
+data="$(dirname "$prefix")"
+env=(
+    WINEPREFIX="$prefix"
+    WINEDEBUG="${WINEDEBUG:--all}"
+    # vkd3d-proton and DXVK from the prefix (as Proton sets them up); d3dcompiler_47 is the one beside the
+    # title (the layer compiles its own small HLSL programs with it).
+    WINEDLLOVERRIDES="d3d12,d3d12core,dxgi,d3d11,d3d10core,d3d9,nvapi64,nvofapi64,d3dcompiler_47=n;steam.exe=b"
+    PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1
+    VKD3D_CONFIG="$vkd3d" VKD3D_DEBUG="$vkd3d_debug" VKD3D_SHADER_DEBUG="$vkd3d_debug"
+    # One NVIDIA shader cache, big enough to keep every pipeline of the title.
+    __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$data/nvcache"
+    __GL_SHADER_DISK_CACHE_SIZE=21474836480 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+)
+case "$sync" in
+    ntsync) ;; # this Wine takes /dev/ntsync by itself ("ntsync: up and running.")
+    fsync) env+=(PROTON_NO_NTSYNC=1 WINEFSYNC=1) ;;
+    *) echo "--sync: ntsync or fsync" >&2; exit 2 ;;
+esac
+[[ -n "$mangohud" ]] && env+=(MANGOHUD=1)
+[[ -n "$thin" ]] && play+=(--set "VICTORY_THIN_THREADS=$thin")
+
+command=()
+[[ -n "$wayland" ]] && command+=(env -u DISPLAY)
+[[ -n "$gamemode" ]] && command -v gamemoderun >/dev/null && command+=(gamemoderun)
+[[ -n "$cpus" ]] && command+=(taskset -c "$cpus")
+command+=("$wine" "./$exe" play "${play[@]}")
+
+if [[ -n "$dry" ]]; then
+    printf '%s\n' "cd $game" "${env[@]}" "${command[*]}"
+    exit 0
+fi
+mkdir -p "$data/nvcache"
+cd "$game"
+echo "logs: $prefix/drive_c/users/steamuser/AppData/Local/victory/logs (scripts/linux/logstat.py sums them up)"
+exec env "${env[@]}" "${command[@]}"

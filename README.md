@@ -2,7 +2,8 @@
 
 Linux-порт [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA): тот же слой
 совместимости, собранный на Linux и запущенный под Wine (GE-Proton 11-14), с быстрыми путями
-для Linux. План работ и диагноз: [PLAN.md](PLAN.md).
+для Linux. План работ и диагноз: [PLAN.md](PLAN.md). Сборка, запуск и замеры на Linux:
+[docs/linux.md](docs/linux.md).
 
 Ниже без изменений README upstream (VIctory-NVIDIA), от которого идёт история этого репозитория.
 

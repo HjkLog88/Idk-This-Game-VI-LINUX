@@ -6086,6 +6086,12 @@ mod tests {
         };
         assert_ne!(a.ptr, b.ptr);
         assert_ne!(Some(a.ptr), std::thread::spawn(|| staged(false, 0).map(|h| h.ptr)).join().unwrap());
+        // Under Wine a descriptor of a heap no shader sees is vkd3d-proton's own record of
+        // the view, not the bytes a copy writes into the heap the card reads: only a native
+        // driver's are compared.
+        if crate::wine::under() {
+            return;
+        }
         let (buffer, _) = host.shared_buffer(1 << 16).unwrap();
         let index = heap.dynamic(1).unwrap();
         let bytes = |at: D3D12_CPU_DESCRIPTOR_HANDLE| {

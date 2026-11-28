@@ -1330,22 +1330,22 @@ fn known_holes() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_KNOWN_HOLES").is_none_or(|v| v != "0") && light())
 }
 
-/// Whether `block` lies in a placeholder: a reservation in which pages come
-/// to be only by mapping a view (or an allocation) in its place, which an
-/// ordinary commit cannot do.
-fn placeholder(block: usize) -> bool {
-    /// `MEMORY_REGION_INFORMATION` (ntddk).
-    #[repr(C)]
-    #[derive(Default)]
-    struct Region {
-        allocation_base: usize,
-        allocation_protect: u32,
-        region_type: u32,
-        region_size: usize,
-        commit_size: usize,
-        partition_id: usize,
-        node_preference: usize,
-    }
+/// `MEMORY_REGION_INFORMATION` (ntddk).
+#[repr(C)]
+#[derive(Default)]
+struct Region {
+    allocation_base: usize,
+    allocation_protect: u32,
+    region_type: u32,
+    region_size: usize,
+    commit_size: usize,
+    partition_id: usize,
+    node_preference: usize,
+}
+
+/// What `NtQueryVirtualMemory` says of the allocation at `at`, in `class` (3: the
+/// allocation's base, protection and size; 7: with flags in the type word as well).
+fn region(at: usize, class: u32) -> Option<Region> {
     #[link(name = "ntdll", kind = "raw-dylib")]
     unsafe extern "system" {
         fn NtQueryVirtualMemory(
@@ -1357,22 +1357,98 @@ fn placeholder(block: usize) -> bool {
             returned: *mut usize,
         ) -> i32;
     }
-    // (Class 3 answers with the kind of memory in that word, not the flags.)
-    const MEMORY_REGION_INFORMATION_EX: u32 = 7;
-    const PLACEHOLDER_RESERVATION: u32 = 1 << 8;
     let mut region = Region::default();
     // SAFETY: the answer's room and its size.
     let status = unsafe {
         NtQueryVirtualMemory(
             windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            (block * BLOCK) as *const _,
-            MEMORY_REGION_INFORMATION_EX,
+            at as *const _,
+            class,
             (&raw mut region).cast(),
             size_of::<Region>(),
             std::ptr::null_mut(),
         )
     };
-    status >= 0 && region.region_type & PLACEHOLDER_RESERVATION != 0
+    (status >= 0).then_some(region)
+}
+
+/// Whether `block` lies in a placeholder: a reservation in which pages come
+/// to be only by mapping a view (or an allocation) in its place, which an
+/// ordinary commit cannot do.
+fn placeholder(block: usize) -> bool {
+    if crate::wine::under() {
+        return wine_placeholder(block);
+    }
+    // (Class 3 answers with the kind of memory in that word, not the flags.)
+    const MEMORY_REGION_INFORMATION_EX: u32 = 7;
+    const PLACEHOLDER_RESERVATION: u32 = 1 << 8;
+    region(block * BLOCK, MEMORY_REGION_INFORMATION_EX).is_some_and(|r| r.region_type & PLACEHOLDER_RESERVATION != 0)
+}
+
+/// Under Wine the host cannot say whether a block lies in a placeholder: its
+/// ntdll knows no `MemoryRegionInformationEx` (`STATUS_INVALID_INFO_CLASS`),
+/// and its other answers show a placeholder as a plain reservation. So
+/// [`known_holes`] knew none there, and every asking put a question to Wine
+/// for each hole of its range under the guards' lock, one that walks the
+/// pages of the reservation to its end: 85 us in one of 24 GB (`victory
+/// host-bench`), and the title's two biggest are such placeholders. Here the
+/// ranges the runtime reserved as placeholders are kept, start to end, from
+/// their reservation ([`title_placeholder_reserved`]) until they are freed
+/// ([`title_memory_freed`]).
+static PLACEHOLDERS: RwLock<BTreeMap<usize, usize>> = RwLock::new(BTreeMap::new());
+
+/// The runtime reserved `[at, at + len)` as a placeholder. Kept only under
+/// Wine, where nothing else says so ([`PLACEHOLDERS`]).
+pub fn title_placeholder_reserved(at: usize, len: usize) {
+    if len == 0 || !crate::wine::under() {
+        return;
+    }
+    let mut p = PLACEHOLDERS.write().unwrap_or_else(|e| e.into_inner());
+    let (mut start, mut end) = (at, at.saturating_add(len));
+    // Joined with those it touches.
+    let touching: Vec<(usize, usize)> = p.range(..=end).rev().take_while(|r| *r.1 >= start).map(|(&s, &e)| (s, e)).collect();
+    for (s, e) in touching {
+        p.remove(&s);
+        start = start.min(s);
+        end = end.max(e);
+    }
+    p.insert(start, end);
+}
+
+/// `[at, at + len)` is freed (with no length, the whole allocation at `at`):
+/// no placeholder of [`PLACEHOLDERS`] lies there any more.
+fn placeholders_freed(at: usize, len: usize) {
+    if !crate::wine::under() {
+        return;
+    }
+    let mut p = PLACEHOLDERS.write().unwrap_or_else(|e| e.into_inner());
+    if p.is_empty() {
+        return;
+    }
+    // (Asked before the memory is freed: the allocation's size, no walk.)
+    let len = if len != 0 { len } else { region(at, 3).map_or(0, |r| r.region_size) };
+    let end = at.saturating_add(len);
+    let cut: Vec<(usize, usize)> = p.range(..end).rev().take_while(|r| *r.1 > at).map(|(&s, &e)| (s, e)).collect();
+    for (s, e) in cut {
+        p.remove(&s);
+        if s < at {
+            p.insert(s, at);
+        }
+        if e > end {
+            p.insert(end, e);
+        }
+    }
+}
+
+/// [`placeholder`] under Wine: in a range the runtime reserved as a
+/// placeholder, and reserved with no access there now (a view or an
+/// allocation in its place has its own protection). Wine's
+/// `MemoryRegionInformation` gives the allocation without the walk.
+fn wine_placeholder(block: usize) -> bool {
+    const PAGE_NOACCESS: u32 = 1;
+    let at = block * BLOCK;
+    let inside = PLACEHOLDERS.read().unwrap_or_else(|e| e.into_inner()).range(..=at).next_back().is_some_and(|(_, &end)| at < end);
+    inside && region(at, 3).is_some_and(|r| r.allocation_protect == PAGE_NOACCESS)
 }
 
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
@@ -2852,6 +2928,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    placeholders_freed(at, len);
     crate::shadow::write_combined_freed(at, len);
     let mut g = guards();
     let first = at / BLOCK;
@@ -3392,6 +3469,7 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(p, blocks * BLOCK);
             assert_ne!(p, 0);
             for block in 0..blocks - 1 {
                 assert_ne!(
@@ -3795,6 +3873,7 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(p, 3 * BLOCK);
             assert_ne!(p, 0);
             let section = CreateFileMappingW(
                 -1isize as _,
@@ -3887,6 +3966,7 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(p, 3 * BLOCK);
             assert_ne!(p, 0);
             let section = CreateFileMappingW(
                 -1isize as _,
@@ -4061,6 +4141,7 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(soft, SIZE);
             assert_ne!(soft, 0);
             let section = CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, SIZE as u32, std::ptr::null());
             assert!(!section.is_null());
@@ -5049,6 +5130,7 @@ mod many_askers_tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(at, BLOCKS * PAGE);
             let section =
                 CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, (BLOCKS * PAGE) as u32, std::ptr::null());
             (at, section)
@@ -5135,6 +5217,7 @@ mod many_askers_tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            crate::watch::title_placeholder_reserved(at, BLOCKS * PAGE);
             for block in 0..BLOCKS - 1 {
                 VirtualFree((at + block * PAGE) as *mut _, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
             }

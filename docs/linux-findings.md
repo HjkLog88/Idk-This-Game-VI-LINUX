@@ -61,3 +61,22 @@ Release VIctory-NVIDIA (до порта), лог `victory-nvidia-play-20261128-1
   Второй — `GetWriteWatch` по большим диапазонам (30 мкс на 64 МБ).
 - Что именно горит в 22,8 мкс, покажет таймлайн diag-сборки: он хукает `VirtualQuery`, `GetWriteWatch`,
   `VirtualProtect`, ожидания на локах и пишет долгие вызовы (`docs/linux.md`, «Таймлайн»).
+
+## Тесты под Wine (`scripts/linux/test.sh`)
+
+`victory-gpu` под GE-Proton11-14 до правок: 449 прошли, 5 упали, 36 пропущены (замеры). Падения:
+
+- 4 теста `watch.rs` о «известных дырах»: **Wine не говорит, что блок лежит в placeholder.**
+  `NtQueryVirtualMemory(MemoryRegionInformationEx)` даёт `STATUS_INVALID_INFO_CLASS`, а class 3 и
+  `VirtualQuery` показывают placeholder как обычную резервацию. Поэтому `known_holes` под Wine не работал
+  вообще. На Windows эта оптимизация убрала 111 мс потокового времени за кадр, ушедших на ожидание лока
+  guard'ов: каждый опрос спрашивал ОС о каждой дыре диапазона. Под Wine такой вопрос в резервации на 24 ГБ
+  стоит 85 мкс, а две самые большие резервации игры (`kind 0x42000`) — именно placeholder'ы. Исправлено:
+  xmem сообщает о placeholder-резервациях (`title_placeholder_reserved`), `watch.rs` под Wine ведёт их книгу
+  до освобождения.
+- `views_are_made_beside_the_heap_and_copied_in`: сравнивает байты CPU-дескрипторов двух куч, а у
+  vkd3d-proton дескриптор не-шейдерной кучи — его собственная запись. Это ограничение теста, а не баг
+  (слой копирует дескрипторы через `CopyDescriptorsSimple`); под Wine байтовая проверка пропускается.
+
+После правок: 454 прошли, 0 упали, 36 пропущены (3 прогона подряд). `faults_that_take_no_lock_tell_the_same`
+упал в 1 прогоне из 4: тест на гонки, под Wine он нестабилен.

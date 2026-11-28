@@ -284,6 +284,21 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What a start under Wine changes of [`SETTINGS`], before the menu's.
+///
+/// The title's own page mappings kept without host views too
+/// (`VICTORY_SOFT_VIEWS=1`): under Wine a map or unmap is some 0.4 ms, and in
+/// 3D the title's streaming thread stood 0.9 s of every second in them, so
+/// models came seconds late (low-detail people at the prologue's flashback).
+/// With it the title streamed 3-4 times the bytes in the first 10 s of 3D
+/// (run 25, 2026-11-28). It also brings in more textures than 16 ms a pass
+/// uploads: a face stayed on its placeholder through a whole scene; 40 ms did
+/// not leave it, with the cutscene's frame rate as it was (runs 26-28).
+fn wine_settings(set: &mut impl FnMut(&str, &str)) {
+    set("VICTORY_SOFT_VIEWS", "1");
+    set("VICTORY_TEXTURE_STAGE_MS", "40");
+}
+
 /// The settings of a start and whether it is the Series S profile: the
 /// options, what the menu saved over them (`menu`), `--set` over both.
 /// `streamline`: the folder with NVIDIA's files, if there is one.
@@ -321,6 +336,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
+    if victory_hle::wine::under() {
+        wine_settings(&mut set);
+    }
     if !series_s {
         match res {
             "1440" => set("VICTORY_NATIVE_1440P", "1"),
@@ -1053,8 +1071,13 @@ mod tests {
         let dir = Path::new(r"C:\nvidia");
         let (s, series_s) = settings(&options(), &[], Some(dir));
         assert!(!series_s);
+        let mut under_wine = BTreeMap::new();
+        if victory_hle::wine::under() {
+            wine_settings(&mut |k, v| drop(under_wine.insert(k.to_owned(), v.to_owned())));
+        }
         for (k, v) in SETTINGS {
-            assert_eq!(s.get(*k).map(String::as_str), Some(*v), "{k}");
+            let v = under_wine.get(*k).map_or(*v, String::as_str);
+            assert_eq!(s.get(*k).map(String::as_str), Some(v), "{k}");
         }
         let get = |k: &str| s.get(k).map(String::as_str);
         assert_eq!(get("VICTORY_NATIVE_1440P"), Some("1"));

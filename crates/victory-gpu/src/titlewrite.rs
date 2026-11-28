@@ -17,7 +17,7 @@
 //!   of the blocks they write and go to the runtime's own, but for the parts
 //!   that lie in guarded blocks.
 //! - [`store`]: a store that faults is done here, and the thread goes on
-//!   behind it (`VICTORY_STORE_BESIDE=1`; off unless asked for). Nothing of
+//!   behind it (on; `VICTORY_STORE_BESIDE=0`: not). Nothing of
 //!   the title's code is known ahead: the instruction is read where it
 //!   faulted, and one that is not understood opens the block as before. So
 //!   does a block's fifth store since it was taken, and one at a place in the
@@ -48,12 +48,19 @@ fn copies_on() -> bool {
     crate::asked_for!("VICTORY_COPY_BESIDE")
 }
 
+/// In play, 5 % off the frame (54 to 51.5 ms; run 21, 2026-11-28, five
+/// cycles of `VICTORY_AB`, each phase faster with it): a store done here is
+/// a fault still, but no change of protection, for it or for the block's
+/// next taking, and no wait for the guards' lock.
 fn stores_on() -> bool {
     #[cfg(test)]
-    if ON_IN_TEST.get() {
-        return true;
+    {
+        ON_IN_TEST.get()
     }
-    crate::asked_for!("VICTORY_STORE_BESIDE")
+    #[cfg(not(test))]
+    {
+        crate::toggled!("VICTORY_STORE_BESIDE")
+    }
 }
 
 #[cfg(test)]

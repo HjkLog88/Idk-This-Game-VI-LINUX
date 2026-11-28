@@ -89,3 +89,16 @@ scripts/linux/play.sh --build diag --timeline 120+180,3    # по 3 кадра �
 Файлы ложатся в `~/victory-linux-traces`: `timeline-*.json` (Chrome trace, для Perfetto) и рядом `.txt` с цепочкой
 работы и ожиданий каждого кадра. Время отсчитывается от создания устройства: к этому моменту нужно стоять в
 сцене (тот же сейв и место, что и для `logstat.py`).
+
+## Профиль процессора: `perf` и `perf-top.py`
+
+`perf` пишет плоский профиль процесса игры (без `-g`), `perf-top.py` сводит его по функциям: Wine, vkd3d-proton,
+драйвер — по их символам, код слоя — по PDB рядом с `victory-linux.exe` (`llvm-symbolizer`). Wine загружает exe
+не на предпочитаемый адрес и копирует его код в анонимную память, поэтому база берётся из `/proc/<pid>/maps`,
+пока процесс жив.
+
+```sh
+pid=$(pgrep -f 'victory-linux.exe run' | head -1)
+perf record -F 499 -p $pid -o run.data -- sleep 20
+python3 -I scripts/linux/perf-top.py run.data --pid $pid --threads
+```

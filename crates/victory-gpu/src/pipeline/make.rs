@@ -49,6 +49,10 @@ pub(crate) struct Pending {
     scene_input: bool,
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
+    /// When a worker began to make it ([`Pending::taking_long`]).
+    began: OnceLock<Instant>,
+    /// Draws stopped waiting for it (logged once).
+    given_up: AtomicBool,
 }
 
 fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
@@ -130,6 +134,55 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     None
 }
 
+/// Pipelines `victory warm` gave up on (`warm-bad.txt` beside the library:
+/// the compiler hung on each for three minutes), left out with
+/// `VICTORY_HUNG_LEFT_OUT=1`, so that none is queued at all. Off by default:
+/// under Wine 38 of the title's hung so, and left out the title could not
+/// load its save ("COULDN'T LOAD", run 4 of 2026-11-28); queued, a worker
+/// hangs on each, and [`hang_limit`] keeps frames from waiting for them.
+fn hung_before(key: &str) -> Option<&'static str> {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_HUNG_LEFT_OUT").is_some_and(|v| v == "1"));
+    if !on {
+        return None;
+    }
+    static HUNG: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    let hung = match HUNG.get() {
+        Some(hung) => hung,
+        // (Read once the library's folder is known.)
+        None => {
+            let dir = super::library::folder()?;
+            HUNG.get_or_init(|| {
+                let text = std::fs::read_to_string(dir.join("warm-bad.txt")).unwrap_or_default();
+                let hung: std::collections::HashSet<String> =
+                    text.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).map(str::to_owned).collect();
+                tracing::info!(pipelines = hung.len(), "pipelines the compiler hung on in `victory warm`, left out (VICTORY_HUNG_LEFT_OUT)");
+                hung
+            })
+        }
+    };
+    hung.contains(key).then_some("the compiler hung on it in `victory warm` (warm-bad.txt), left out")
+}
+
+/// How long a worker may make one pipeline before draws stop waiting for it
+/// ([`Pending::taking_long`]): a compiler that hangs holds its worker, and
+/// every frame that draws with the pipeline waits out its budget. Under Wine
+/// the compiler hangs on 38 of the title's (`warm-bad.txt`); seven of them
+/// in the prison cell of the prologue held the frames at 280 ms, 3.6 fps with
+/// the card 19 % busy, and with this 57-63 ms, 16-17 fps with it 78-92 % busy
+/// (runs 1 and 5 of 2026-11-28). 10 s under Wine, never elsewhere;
+/// `VICTORY_PIPELINE_HUNG_S` (0: never).
+fn hang_limit() -> Duration {
+    static LIMIT: OnceLock<Duration> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let seconds = std::env::var("VICTORY_PIPELINE_HUNG_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(if crate::wine::under() { 10 } else { 0 });
+        Duration::from_secs(seconds)
+    })
+}
+
 /// Confirmed first-scene producers. Prepare these at creation even on a cold
 /// launch so cutscene lighting, tiling, and bakes never miss their first frame.
 fn scene_input(shaders: &[Arc<Shader>]) -> bool {
@@ -164,17 +217,20 @@ impl Pending {
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
             || scene_input;
-        let left_out = left_out(&shaders);
+        let key = key.finalize().to_hex()[..32].to_owned();
+        let left_out = left_out(&shaders).or_else(|| hung_before(&key));
         Pending {
             screen,
             scene_input,
             left_out,
+            began: OnceLock::new(),
+            given_up: AtomicBool::new(false),
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
             was_slow: AtomicBool::new(false),
             made: OnceLock::new(),
-            key: key.finalize().to_hex()[..32].to_owned(),
+            key,
             used: AtomicBool::new(false),
         }
     }
@@ -183,9 +239,25 @@ impl Pending {
         &self.key
     }
 
+    /// Whether a worker has been making it for longer than [`hang_limit`]:
+    /// draws no longer wait for it (the first time, it is logged).
+    fn taking_long(&self) -> bool {
+        let limit = hang_limit();
+        let long = !limit.is_zero() && self.made.get().is_none() && self.began.get().is_some_and(|b| b.elapsed() > limit);
+        if long && !self.given_up.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                key = %self.key,
+                shaders = ?self.shaders,
+                seconds = limit.as_secs(),
+                "a host pipeline is still being made: draws no longer wait for it (VICTORY_PIPELINE_HUNG_S)"
+            );
+        }
+        long
+    }
+
     fn make(&self) {
         self.make_with(|| {
-            let began = Instant::now();
+            let began = *self.began.get_or_init(Instant::now);
             let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
             super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
             made
@@ -307,7 +379,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        if !p.taking_long() {
+            wait(p, crate::frame::current());
+        }
     }
     p.made.get()?.as_ref()
 }

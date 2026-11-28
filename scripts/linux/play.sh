@@ -85,6 +85,10 @@ case "$sync" in
     *) echo "--sync: ntsync or fsync" >&2; exit 2 ;;
 esac
 [[ -n "$mangohud" ]] && env+=(MANGOHUD=1)
+# Pipelines the driver has not made before are slow under Wine (each concurrently running process of the
+# preload kept its own NVIDIA cache file, the title reads one): the layer's limit of two slow ones at once
+# left hundreds queued behind them and their draws dropped. Before any of the user's own --set.
+play=(--set VICTORY_PIPELINE_SLOW=0 "${play[@]}")
 [[ -n "$thin" ]] && play+=(--set "VICTORY_THIN_THREADS=$thin")
 if [[ -n "$timeline" ]]; then
     [[ "$build" == diag ]] || { echo "--timeline needs --build diag" >&2; exit 2; }

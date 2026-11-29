@@ -613,3 +613,22 @@ cell (the player standing, so the last 2.5 minutes barely move).
     1.8 pins the whole game to the fast cores by default (`pin_cores`, no ini);
   - without gamemode (`play.sh --no-gamemode`, run 126): the title's own masks (`0x1f00`, `0x3f00`, `0xff`...)
     apply, 12.9 / 23.9.
+
+## Runs 127-132: DLSS frame generation 2x for a steady 30
+
+- Settings saved in the F1 menu win over the command line (`VICTORY_MENU_FRAMEGEN=0` kept `--framegen 2` off,
+  run 128); forced with `--set VICTORY_FRAMEGEN=1 --set VICTORY_FRAMEGEN_X=2` it runs under Wine: Reflex on,
+  Streamline's swap chain proxy, two frames shown per present.
+- `VICTORY_FRAME_INTERVAL_US` / the menu's fps is the rate of the title's frames, not of the frames shown:
+  a steady 30 shown with 2x is 15 rendered (66,667 us).
+- Uncapped with 2x (run 129): 89% of 3D seconds reach 15+ rendered frames (17-23 typical), but 105 of 119 have
+  a frame over 70 ms and 41 one over 100 ms. Capped at 15 (run 130): 87% of seconds at 15-16 frames, 44 of 167
+  with a frame over 100 ms; the title catches up with short frames after each, so the rate holds and the
+  hitch shows.
+- A 30-frame timeline of the cutscene at the cap (run 131): 29 frames at 65-69 ms, one at 110 ms whose chain
+  is 32.6 ms of texture refreshes (as the 93 ms frame of run 117: 23.5 ms). Single refreshes take up to
+  5.8 ms (reading, hashing, detiling); 113 over 1 ms in 30 frames.
+- New textures hashed at every check for their first 64 frames off (`VICTORY_TEXTURE_HOT=0`, run 132): 38
+  seconds of 168 with a frame over 100 ms against 44 of 167: within noise. The refreshes that pile up are
+  not only those.
+- The user's F1 settings: frame generation 2x, 15 fps (shown 30).

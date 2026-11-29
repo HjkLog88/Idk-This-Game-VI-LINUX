@@ -4,7 +4,13 @@
 
 /// The system's processor sets of group 0: each one's id and its efficiency
 /// class (higher is faster).
+#[cfg(test)]
 fn cpu_sets() -> Vec<(u32, u8)> {
+    cpu_set_records().into_iter().map(|(id, class, _)| (id, class)).collect()
+}
+
+/// [`cpu_sets`], each with its logical processor's number.
+fn cpu_set_records() -> Vec<(u32, u8, u8)> {
     use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut bytes = 0u32;
@@ -24,7 +30,7 @@ fn cpu_sets() -> Vec<(u32, u8)> {
         // SAFETY: the record's type is CpuSet (the only one there is).
         let set = unsafe { &info.Anonymous.CpuSet };
         if set.Group == 0 {
-            sets.push((set.Id, set.EfficiencyClass));
+            sets.push((set.Id, set.EfficiencyClass, set.LogicalProcessorIndex));
         }
         at += info.Size as usize;
     }
@@ -93,13 +99,31 @@ fn ask(what: &str, from: u32) {
     if stage() < from {
         return;
     }
-    static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
-    let (fast, of) = FAST.get_or_init(|| {
-        let sets = cpu_sets();
-        (fast_of(&sets), sets.len())
+    static FAST: std::sync::OnceLock<(Vec<u32>, usize, usize)> = std::sync::OnceLock::new();
+    let (fast, of, mask) = FAST.get_or_init(|| {
+        let records = cpu_set_records();
+        let sets: Vec<(u32, u8)> = records.iter().map(|&(id, class, _)| (id, class)).collect();
+        let fast = fast_of(&sets);
+        let mask = records
+            .iter()
+            .filter(|r| fast.contains(&r.0) && r.2 < usize::BITS as u8)
+            .fold(0usize, |mask, r| mask | 1 << r.2);
+        (fast, sets.len(), mask)
     });
     // All alike (or nothing known): nothing to ask for.
     if fast.is_empty() {
+        return;
+    }
+    // Under Wine a selection of processors is not kept (the call is a stub
+    // that says yes): the thread is held to the fast cores' logical
+    // processors instead, which Wine gives Linux. The default stage's threads
+    // are fewer than those (5 and the helpers, against 12 of 16 on an
+    // i5-14400F), and the title's own threads stay free to run anywhere.
+    if crate::wine::under() && wine_affinity() && *mask != 0 {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        // SAFETY: our own thread, a mask of processors the system has.
+        let ok = unsafe { SetThreadAffinityMask(GetCurrentThread(), *mask) } != 0;
+        tracing::info!(what, mask = format_args!("{mask:#x}"), ok, "the thread is held to the fast cores (Wine; VICTORY_WINE_FAST_CORES=0: not)");
         return;
     }
     // SAFETY: our own thread and a list of the system's own set ids.
@@ -109,6 +133,13 @@ fn ask(what: &str, from: u32) {
     } else {
         tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (VICTORY_FAST_CORES=0: not)");
     }
+}
+
+/// Whether under Wine [`ask`] holds threads to the fast cores by their
+/// affinity (`VICTORY_WINE_FAST_CORES`, on unless `0`).
+fn wine_affinity() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINE_FAST_CORES").is_none_or(|v| v != "0"))
 }
 
 /// Whether the threads the submitting thread waits for run at its priority

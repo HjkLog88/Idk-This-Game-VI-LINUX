@@ -21,12 +21,17 @@
 #   scripts/linux/play.sh -- --dlss off --set VICTORY_LEAVE_OUT=
 #
 # Paths: VICTORY_LINUX_GAME (default ~/mnt/Game), VICTORY_PREFIX (default ~/.local/share/victory-proton/pfx,
-# the prefix the earlier runs used: its caches, saves and logs are kept), VICTORY_PROTON (default GE-Proton11-14).
+# the prefix the earlier runs used: its caches, saves and logs are kept), VICTORY_PROTON (default ../VI-WINE/proton when built, else GE-Proton11-14).
 set -euo pipefail
 
 game="${VICTORY_LINUX_GAME:-$HOME/mnt/Game}"
 prefix="${VICTORY_PREFIX:-$HOME/.local/share/victory-proton/pfx}"
-proton="${VICTORY_PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64}"
+# VI-WINE (linux/wine/README.md) when it is built beside this repository: GE-Proton11-14 with an ntdll.so that
+# holds Wine's memory lock less (cutscene 7 to 16 fps, runs 35-36; ten minutes without a fault, run 37).
+proton_ge="$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64"
+proton_vi="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)/VI-WINE/proton"
+[[ -x "$proton_vi/files/bin/wine" ]] || proton_vi="$proton_ge"
+proton="${VICTORY_PROTON:-$proton_vi}"
 build=release
 thin=""
 cpus=""

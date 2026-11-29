@@ -299,10 +299,18 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// the oldest 120 frames, and clothes, phone screens and faces showed other
 /// textures through whole scenes; at 40 ms some 300, none older than 8
 /// frames, the cutscene at 12 fps against 15 (runs 60-63, 2026-11-29).
+/// The title's 32-bit graphics heap (its constants and what skinning writes)
+/// and windows of its private memory read by the card where the title has
+/// them, not copied (`VICTORY_PORT_CONSTANTS=1`, `VICTORY_INPLACE=1`): the
+/// submitting thread had 38 ms of work a frame instead of 45-49, the card
+/// stood idle 11-13 ms instead of 18, and the yard ran at 22-23 fps against
+/// 20 on an RTX 5070 Ti (runs 82-84, 2026-11-29).
 fn wine_settings(set: &mut impl FnMut(&str, &str)) {
     set("VICTORY_SOFT_VIEWS", "1");
     set("VICTORY_TEXTURE_STAGE_MS", "40");
     set("VICTORY_TEXSPK_PASS_MS", "40");
+    set("VICTORY_PORT_CONSTANTS", "1");
+    set("VICTORY_INPLACE", "1");
 }
 
 /// The settings of a start and whether it is the Series S profile: the

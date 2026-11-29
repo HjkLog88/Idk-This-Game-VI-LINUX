@@ -2583,6 +2583,73 @@ fn soft_read(at: usize, to: *mut u8, len: usize) -> (bool, usize) {
     (true, n)
 }
 
+/// [`soft_read`]'s other way: if a view in our books alone holds `at`, the
+/// first bytes of `from`, to the view's end, are copied into its pages:
+/// `(true, bytes copied)`. Else `(false, n)`: the next `n` bytes of `from`
+/// are in no such view (or the view could not be written so and was made a
+/// mapping of the host's).
+fn soft_write(at: usize, from: &[u8]) -> (bool, usize) {
+    let len = from.len();
+    if len == 0 || !maybe_lazy(at, len) {
+        return (false, len);
+    }
+    let found = {
+        let lazy = LAZY.read().unwrap_or_else(|e| e.into_inner());
+        match lazy.range(..=at).next_back().filter(|(base, view)| at < **base + view.0) {
+            Some((&base, (size, slice))) => Ok((base, *size, slice.clone())),
+            None => Err(lazy.range(at..).next().map_or(len, |(&next, _)| (next - at).min(len))),
+        }
+    };
+    let (base, size, slice) = match found {
+        Ok(view) => view,
+        Err(n) => return (false, n),
+    };
+    let n = (base + size - at).min(len);
+    let (first, within) = ((at - base) / PAGE, (at - base) % PAGE);
+    let Some(window) = slice.section.window(slice.index + first, (within + n).div_ceil(PAGE)) else {
+        materialize_for(at, n, Touch::Asked);
+        return (false, n);
+    };
+    // SAFETY: `n` committed bytes of the section's view (held while the
+    // section is); `from` holds as many. The title's own uses of the pages
+    // race as on the console.
+    unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (window + within) as *mut u8, n) };
+    (true, n)
+}
+
+/// Whether views in our books alone show any of `[at, at + len)`.
+pub(crate) fn in_books(at: usize, len: usize) -> bool {
+    !soft_runs(at, len).is_empty()
+}
+
+/// Puts `data` into title memory at `at` as the kernel would have: the
+/// parts that views in our books alone show go into their pages through the
+/// section's view, with no view of the host's made for them (each such view
+/// would later cost the title's mapping thread an unmap); the rest is
+/// written in place, its guards opened first. The GPU side is told of both.
+pub(crate) fn write_title(at: usize, data: &[u8]) {
+    let mut done = 0;
+    while done < data.len() {
+        let here = at + done;
+        let (books, n) = soft_write(here, &data[done..]);
+        if books {
+            victory_gpu::written_in_books(here, n);
+        } else {
+            let writing = victory_gpu::kernel_writing(here, n);
+            // SAFETY: title memory the caller's request names; its guards
+            // are open until `writing` is dropped.
+            unsafe { std::ptr::copy_nonoverlapping(data[done..].as_ptr(), here as *mut u8, n) };
+            drop(writing);
+            if stream_notice() {
+                victory_gpu::kernel_will_write(here, n);
+            } else {
+                victory_gpu::title_memory_written(here, n, false);
+            }
+        }
+        done += n;
+    }
+}
+
 /// For the GPU side (`victory_gpu::SoftViews::runs`): the parts of
 /// `[at, at + len)` that views in our books alone show, in order, those
 /// that touch as one: (address, bytes).

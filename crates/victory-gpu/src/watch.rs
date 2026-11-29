@@ -3193,6 +3193,16 @@ pub fn title_memory_made_real(at: usize, len: usize) {
     open(&mut g, at, at.saturating_add(len));
 }
 
+/// The runtime put bytes into title memory `[at, at + len)` through a view
+/// of its own of the pages (a view of the title's kept in the books alone,
+/// not mapped there): what the guards hold of it, and the other views of
+/// its pages, count as written, as when such a view is made real, and a
+/// placed texture there changes with no descriptor written.
+pub fn written_in_books(at: usize, len: usize) {
+    title_memory_made_real(at, len);
+    crate::descriptor::host::remapped(at, len);
+}
+
 /// Registers the handler that takes writes to guarded blocks, once, ahead
 /// of the crash reporter's.
 pub(crate) fn install() {

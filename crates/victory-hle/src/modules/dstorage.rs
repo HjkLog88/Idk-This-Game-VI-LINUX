@@ -1619,6 +1619,18 @@ fn into_destination(
     len: usize,
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
+    if request.options & PAGE_DESTINATION == 0
+        && books_destinations()
+        && super::xmem::in_books(request.destination as usize, len)
+    {
+        // Through a buffer of ours, then into the pages ([`books_destinations`]).
+        let mut buffer = vec![0; len];
+        let filled = fill(&mut buffer).map(drop);
+        if filled.is_ok() {
+            super::xmem::write_title(request.destination as usize, &buffer);
+        }
+        return filled;
+    }
     if request.options & PAGE_DESTINATION == 0 {
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the
@@ -1662,6 +1674,22 @@ fn into_destination(
         pages = now;
     }
     Ok(())
+}
+
+/// Whether a request to an address that views kept in the books alone show
+/// (`VICTORY_SOFT_VIEWS`) is read into a buffer of ours and copied into
+/// their pages through the section's view (`VICTORY_DSTORAGE_BOOKS=0`: not;
+/// the views are made mappings of the host's first, as before).
+///
+/// Why: the kernel (a raw read) and our inflate write only through a view
+/// of the host's, so each such destination was made one (run 112: 132,789
+/// of the 139,717 views made real in 132 s), and the title's mapping thread,
+/// which its streaming goes through, later unmapped each (0.35 ms apiece
+/// under Wine, 40 of its 85 s in mapping calls): models and textures came
+/// late.
+fn books_destinations() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_BOOKS").is_none_or(|v| v != "0"))
 }
 
 /// Runs `fill` on `len` bytes of `pages`, from `offset` into the first.

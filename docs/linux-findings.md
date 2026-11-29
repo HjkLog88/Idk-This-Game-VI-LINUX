@@ -565,3 +565,19 @@ the values after; the crash report lists the last 64 writes.
 - Still open: whether those records are really alive together (a read of +0x58 by the first thread after
   the second wrote it was not caught), and what hands the two arrays the same memory: the title's
   transient allocators index per-thread state through `gs:0x58` (TLS).
+
+## Runs 111-114: late models and textures were the title's mapping thread unmapping our views
+
+- Swap is zram and saw no traffic during play (`vmstat`: si/so 0; free 300-500 MB, page cache gives way): not
+  the spikes.
+- Streaming log (run 112, 132 s): the title's mapping thread, which its streaming goes through, spent 85 s in
+  mapping calls: 40 s unmapping 113,448 host views (0.35 ms each) and 36 s waiting for the lock. 132,789 of the
+  139,717 soft views made real were asked for by the GPU side ahead of a kernel write: DirectStorage's raw
+  reads and inflate into title addresses (`kernel_writing` materializes the destination).
+- **Done:** such a destination in soft views is filled in a buffer of ours and copied into its pages through
+  the section's view (`xmem::write_title`), the range then opened as when a view is made real, aliases too
+  (`victory_gpu::written_in_books`); `VICTORY_DSTORAGE_BOOKS=0`: as before. Run 113: mapping thread 21 s in
+  calls of 119 s (waiting 1.2 s), 6,057 views made real by asking, 273,000 requests / 19.6 GB against
+  230,000 / 16.4 GB; cutscene 15.7, yard 21.6 fps (15.3, 20.4 in run 112). Faces, the waitress's shirt, the
+  phone and the flashback's people right in runs 113 and 114 (114 under a compile: the heroine's head in the
+  prison came late, cutscene at 3 fps).

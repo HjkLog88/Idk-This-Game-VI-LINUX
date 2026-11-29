@@ -683,3 +683,17 @@ frames over 100 ms per 100 s of 3D (one fps line a second, ~165 s of 3D a run).
 - `VICTORY_RAY_TESTS=0` (off unless asked): every ray-tracing node test a miss. The rendered rate uncapped
   stayed as it was (cutscene 18.4 / yard 21.5 against 17.3 / 21.7, runs 156 and 129): the frame waits for
   the submitting thread. The shadows that look ray-traced stayed too, so they are not the node tests'.
+
+## Runs 161-165: the submitting thread's copies, in the cutscene
+
+- `perf` over 40 s of the cutscene (run 161): 8.8 of 16 CPUs busy on average; the title's own threads 48%
+  of the samples, the threads translating lists 20%, DirectStorage 6.5% (zlib-rs inflate and adler32,
+  BCPack), the wide threads 5.8%, the submitting thread 3.8%. No one hot function.
+- Timeline of the cutscene (95 s, run 137): the copies' refreshes are 79 ms a frame over all threads,
+  56 ms of it waiting, 51 ms for the guards' lock; the title's write faults (~380 a frame, "opened
+  locked" ~300) and the guarding hold it, each with a `VirtualProtect` under Wine's memory lock.
+- No gain in what MangoHud shows (30 shown with 2x, from 45 s; baseline run 160: shown frames over 50 ms
+  108 per 100 s, over 100 ms 17, 69% within 33.3 +-3 ms): `VICTORY_GUARD_HOT=20` 173 / 21 / 64%,
+  `=66` 160 / 17 / 65%; four stores beside the guard before a block is opened raised to 16 or 64 (a
+  `VICTORY_BESIDE_MOST` switch, not kept) 139 / 11 / 70% and 155 / 16 / 71%, the submitting thread
+  43-46 ms a frame against 46. One run each; runs of the same settings differ by about a third.

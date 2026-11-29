@@ -312,7 +312,12 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// for the submitting thread the frame rate was as before (cutscene 18.4,
 /// yard 21.5 rendered a second uncapped, against 17.3 and 21.7; runs 156
 /// and 129, 2026-11-29).
+/// No warm-up restart of a new exe's first start (`VICTORY_WARMUP_RESTART=0`):
+/// the slow first run it works around was the RTX 5070's on Windows, and the
+/// restart left the launch script (`scripts/linux/play.sh`) and its console
+/// behind. Asked for (2026-11-29).
 fn wine_settings(set: &mut impl FnMut(&str, &str)) {
+    set("VICTORY_WARMUP_RESTART", "0");
     set("VICTORY_RAY_TESTS", "0");
     set("VICTORY_SOFT_VIEWS", "1");
     set("VICTORY_TEXTURE_STAGE_MS", "40");

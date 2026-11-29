@@ -33,6 +33,10 @@ DLSS и генерация кадров: файлы NVIDIA (Streamline, ~70 МБ
 `build.sh diag --install` даёт `victory-linux-diag.exe` (`play.sh --build diag`), `build.sh linuxprof` — release
 с frame pointers для `perf`. Пути: `VICTORY_LINUX_GAME`, `VICTORY_PREFIX`, `VICTORY_PROTON`.
 
+Wine: если рядом с репозиторием собран `../VI-WINE/proton` (GE-Proton11-14 со своим `ntdll.so`, меньше держит
+блокировку памяти Wine: ролик ~7 → ~16 fps), `play.sh` и `test.sh` берут его, иначе GE-Proton11-14. Как собрать —
+`linux/wine/README.md`.
+
 Что `play.sh` выставляет со стороны Wine: `WINEDEBUG=-all`, ntsync (Wine этой сборки берёт `/dev/ntsync` сам),
 vkd3d-proton из префикса, `VKD3D_CONFIG=dxr` (конфигурация, с которой игра запускалась), общий кеш шейдеров
 NVIDIA на 20 ГБ, `gamemoderun`. Ключи для замеров: `--thin-threads`, `--cpus`, `--vkd3d`, `--vkd3d-debug`,

@@ -540,3 +540,28 @@ RTX 5070 Ti, i5-14400F (6P+4E, 16 потоков), `powersave`/`balance_performa
 - `VICTORY_TEXSPK_PASS_MS=16` вместо 40 (run 104 против run 98, кадры 3D с медианой 40-150 мс): дольше 100 мс 5,2%
   кадров против 7,0%, дольше 50 мс 47% против 48%, ролик 15,2 против 16,2 fps. Почти без разницы: рывки не от
   бюджета текстур, оставлено 40.
+
+## Runs 105-110: the crash at ~35 s, watched with the debug registers
+
+`VICTORY_HW_WATCH=<address>[:<len>[:rw]],...` (new, off unless set) arms the CPU's debug registers on every
+thread (under Wine the server sets them with ptrace) and logs who writes the words, with six frames and
+the values after; the crash report lists the last 64 writes.
+
+- The words the two crashes read as 0 (`0x743642bd8`, `0x743642bd0`, `0x743662010..20`) lie in the title's
+  physical-page pool (a 7 GB placeholder from `0x300200000`; a 64 KiB view at `0x743640000` mapped and
+  unmapped by the title as it goes). After the boot (our DirectStorage inflate writes there once) only
+  title code writes them: none of our code (land, beside stores, copies) did in runs 106-109.
+- The objects there are 0xa8-byte records built by `image+0x13900` (zeroes and fills them) and
+  `image+0x35a3b80` (allocates a buffer from the title's ring allocator `0x140031e30`, writes it to +0x58,
+  `memcpy`s into it, reads +0x50/+0x58 back: the crash read both as 0). Their address is an array's base
+  `[rsi+0x160]` plus a non-atomic counter times 0xa8.
+- Five title worker threads build records at the same address one after another within a millisecond,
+  and now and then one builds a record at `0x743642bd0` (0x50 past another, not a multiple of 0xa8: a
+  second array over the first) while another thread is between writing +0x58 and reading it back:
+  5 of 20, 23 of 81, 10 of 41 builds at 1000 fps menus, 13 of 55 at 30 fps. So the frame interval is not
+  what makes it; when the second record's bytes there are 0 the first thread crashes, otherwise it goes
+  on with a wrong pointer.
+- Watching reads too (`:rw`) made the menu stall for 13 minutes with no hit (run 110): not usable so.
+- Still open: whether those records are really alive together (a read of +0x58 by the first thread after
+  the second wrote it was not caught), and what hands the two arrays the same memory: the title's
+  transient allocators index per-thread state through `gs:0x58` (TLS).

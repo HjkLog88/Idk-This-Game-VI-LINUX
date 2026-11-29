@@ -151,7 +151,7 @@ index 00000000..ccc516a1
 +#define server_enter_uninterrupted_section( mutex, sigset ) vmstat_enter( (mutex), (sigset), __func__ )
 +#define server_leave_uninterrupted_section( mutex, sigset ) vmstat_leave( (mutex), (sigset) )
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 3a64d0cf..282fb9d4 100644
+index 3a64d0cf..29aab0de 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -294,6 +294,7 @@ static const BYTE VIRTUAL_Win32Flags[16] =
@@ -162,16 +162,117 @@ index 3a64d0cf..282fb9d4 100644
  
  static const UINT page_shift = 12;
  static const UINT_PTR page_mask = 0xfff;
-@@ -4926,7 +4927,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+@@ -3729,6 +3730,28 @@ done:
+ }
+ 
+ 
++
++/* VIctory: whether a mapping's or unmapping's request to the server goes without
++ * virtual_mutex. Held, the server's round trip, 0.3-0.4 ms, was 600 ms a second of the lock
++ * for some 900 mappings and as many unmappings a second, that every fault, protection change
++ * and query waited behind. The view stays in the tree meanwhile, so its addresses are not
++ * given out again; it is looked for again after. VICTORY_MAP_LOCKED=1: under the lock, as
++ * before; VICTORY_MAP_AB=<file>: under it while the file is there. */
++static BOOL map_server_unlocked(void)
++{
++    static int unlocked = -1;
++    static const char *ab;
++    static unsigned int calls;
++    if (unlocked < 0)
++    {
++        const char *locked = getenv( "VICTORY_MAP_LOCKED" );
++        ab = getenv( "VICTORY_MAP_AB" );
++        unlocked = !locked || strcmp( locked, "1" );
++    }
++    if (ab && !(calls++ & 63)) unlocked = access( ab, F_OK ) != 0;
++    return unlocked;
++}
++
+ /***********************************************************************
+  *             virtual_map_section
+  *
+@@ -3840,19 +3863,33 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+     if (res == STATUS_SUCCESS)
+     {
++        BOOL unlocked = map_server_unlocked();
++        void *view_base = view->base;
++
+         /* file mappings must always be accessible */
+         mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
+ 
++        if (unlocked) vmstat_unlock( &virtual_mutex );
+         SERVER_START_REQ( map_view )
+         {
+             req->mapping = wine_server_obj_handle( handle );
+             req->access  = access;
+-            req->base    = wine_server_client_ptr( view->base );
++            req->base    = wine_server_client_ptr( view_base );
+             req->size    = size;
+             req->start   = offset.QuadPart;
+             res = wine_server_call( req );
+         }
+         SERVER_END_REQ;
++        if (unlocked)
++        {
++            vmstat_lock( &virtual_mutex, "virtual_map_section:after_server" );
++            if (!(view = find_view( view_base, 0 )) || view->base != view_base)
++            {
++                ERR( "view %p went while the server mapped it\n", view_base );
++                if (NT_SUCCESS(res)) res = STATUS_CONFLICTING_ADDRESSES;
++                goto done;
++            }
++        }
+     }
+     else ERR( "mapping %p %lx %s failed\n", view->base, size, wine_dbgstr_longlong(offset.QuadPart) );
+ 
+@@ -4918,6 +4955,9 @@ static NTSTATUS grow_thread_stack( char *page, struct thread_stack_info *stack_i
+ /***********************************************************************
+  *           virtual_handle_fault
+  */
++static int fault_unlocked = -1;
++static const char *fault_ab;
++
+ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+ {
+     NTSTATUS ret = STATUS_ACCESS_VIOLATION;
+@@ -4925,8 +4965,34 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+     void *addr = (void *)rec->ExceptionInformation[1];
      char *page = ROUND_ADDR( addr, host_page_mask );
      BYTE vprot;
++    static int fault_ab_calls;
++
++    /* VIctory: a fault nothing here would take (no guard page; for a write, no write watch
++     * bit and no write access) is an access violation for the handlers whatever the lock
++     * says: the protection bytes are read without it (their blocks are never freed). Taken,
++     * 13-24 thousand faults a second of a layer's own protected pages waited 0.7-1 s a
++     * second for it behind mappings and protection changes. A protection changed meanwhile
++     * by another thread is the race it was a moment later. VICTORY_FAULT_LOCKED=1: always
++     * under the lock; VICTORY_FAULT_AB=<file>: under it while the file is there. */
++    if (fault_unlocked < 0)
++    {
++        const char *locked = getenv( "VICTORY_FAULT_LOCKED" );
++        fault_ab = getenv( "VICTORY_FAULT_AB" );
++        fault_unlocked = !locked || strcmp( locked, "1" );
++    }
++    if (fault_ab && !(fault_ab_calls++ & 1023)) fault_unlocked = access( fault_ab, F_OK ) != 0;
++    if (fault_unlocked && !is_inside_signal_stack( stack ))
++    {
++        vprot = get_host_page_vprot( page );
++        if (!(vprot & VPROT_GUARD) && (err != EXCEPTION_WRITE_FAULT ||
++            (!(vprot & VPROT_WRITEWATCH) && !(get_unix_prot( vprot ) & PROT_WRITE))))
++        {
++            rec->ExceptionCode = ret;
++            return ret;
++        }
++    }
  
 -    mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
 +    vmstat_lock( &virtual_mutex, __func__ );  /* no need for signal masking inside signal handler */
      vprot = get_host_page_vprot( page );
  
  #ifdef __APPLE__
-@@ -4972,7 +4973,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+@@ -4972,7 +5038,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
                  ret = STATUS_SUCCESS;
          }
      }
@@ -180,7 +281,41 @@ index 3a64d0cf..282fb9d4 100644
      rec->ExceptionCode = ret;
      return ret;
  }
-@@ -7177,6 +7178,32 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
+@@ -6961,6 +7027,33 @@ static NTSTATUS unmap_view_of_section( HANDLE process, PVOID addr, ULONG flags )
+         }
+     }
+ 
++    if (!(view->protect & (SEC_IMAGE | VPROT_SYSTEM)) && map_server_unlocked())
++    {
++        void *view_base = view->base;
++
++        vmstat_unlock( &virtual_mutex );
++        SERVER_START_REQ( unmap_view )
++        {
++            req->base = wine_server_client_ptr( view_base );
++            status = wine_server_call( req );
++        }
++        SERVER_END_REQ;
++        vmstat_lock( &virtual_mutex, "unmap_view_of_section:after_server" );
++        if (status)
++        {
++            FIXME( "failed to unmap %p %x\n", view_base, status );
++            goto done;
++        }
++        if (!(view = find_view( view_base, 0 )) || view->base != view_base || is_view_valloc( view ))
++        {
++            ERR( "view %p went while the server unmapped it\n", view_base );
++            goto done;
++        }
++        if (flags & MEM_PRESERVE_PLACEHOLDER) free_pages_preserve_placeholder( view, view->base, view->size );
++        else delete_view( view );
++        goto done;
++    }
++
+     SERVER_START_REQ( unmap_view )
+     {
+         req->base = wine_server_client_ptr( view->base );
+@@ -7177,6 +7270,32 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
          char *addr = base;
          char *end = addr + size;
  

@@ -589,3 +589,27 @@ under Wine (QHD, DLSS Performance, no frame generation), nobody at the controls 
 with `grim` (`x11grab` sees Vulkan through XWayland as black), ~7.6 captures a second, each frame held for its real
 time; the game ran at cutscene 15.5, yard 22.7 fps meanwhile. The prison cutscene, the diner flashback, then the
 cell (the player standing, so the last 2.5 minutes barely move).
+
+## Runs 117-126: where the cutscene frame goes, and what does not move it
+
+- Timeline of the cutscene (diag, 85 s): the chain back through the frames is the title's thread 564 (~22 ms a
+  frame "outside our spans"), its threads 776 and 404 (~4 ms each), wake-ups (~4 ms), `Sleep` (~2.6 ms); our
+  refreshes of copies and textures ~3 ms on average, but 23 + 10 ms in one 93 ms frame. Submitting thread:
+  refreshes 15-21 ms a frame in ~42 flushes of ~6,500 refreshes, ~5,500 known to copy nothing.
+- The built-in sampler (`VICTORY_PROFILE`) crashes the game under Wine (suspends threads: `ntdll+0x3a546`, run
+  119). `perf record -e cpu-clock:u` works without root (no call graphs at `perf_event_paranoid=2`).
+- Title threads are now named `title-<Windows thread id>` (`threads::name_title_thread`; Wine passes it to
+  `/proc/.../comm`), so `perf`, `top` and schedstat match the timeline's ids. Thread 564 runs ~8% of a core in
+  user code (run 123): its chain time is waiting in the kernel (`Sleep(0)` spins) for the job threads.
+- The busiest title thread (title-460, ~70% of a core) is audio: our Opus decoding for the APU (`opus_pure`,
+  ~4,500 samples) and `dsp::convolve` (~1,000) of ~7,000 in our code, on that thread. Not on the frame's chain.
+- Schedstat (`scratchpad/sched.sh`): nearly every thread waits in the run queue about as long as it runs (title
+  job threads ~100 ms/s run, ~130 ms/s queued, ~0.2 ms per wake-up) while the CPU is 35-60% idle.
+- What did not move the fps (cutscene / yard medians; 15.5-16 / 21.6-22.7 before, one run each, cutscene
+  varies 11-17 between runs):
+  - the user's session allowed to raise priorities (`prlimit --nice=30:30`, Wine applies them: title threads
+    at nice -10..-1) and EPP `performance` on all cores (run 122): 15.9 / 22.1;
+  - `VICTORY_WINE_FAST_CORES=0` (run 125): 16.8 / 22.4. Every thread is on CPUs 0-11 all the same: gamemode
+    1.8 pins the whole game to the fast cores by default (`pin_cores`, no ini);
+  - without gamemode (`play.sh --no-gamemode`, run 126): the title's own masks (`0x1f00`, `0x3f00`, `0xff`...)
+    apply, 12.9 / 23.9.

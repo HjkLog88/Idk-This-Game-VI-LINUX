@@ -264,6 +264,7 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
         unsafe { image.notify(reason, *dll_main, std::ptr::null_mut()) };
     };
     if reason == DLL_THREAD_ATTACH {
+        name_title_thread(&notify);
         notify.iter().for_each(notify_one);
     } else {
         notify.iter().rev().for_each(notify_one);
@@ -316,6 +317,38 @@ impl OwnTls {
         // SAFETY: the same block on the same thread, no reference to it held.
         unsafe { std::ptr::copy_nonoverlapping(self.saved.as_ptr(), self.block, self.saved.len()) };
     }
+}
+
+/// Names a thread whose start routine is title code `title-<id>`, its
+/// Windows thread id, which Wine passes on to Linux (`/proc/.../comm`):
+/// Linux tools (`perf`, `top`, schedstat) can then tell the title's threads
+/// apart and match them with the timeline's, which name them by that id.
+/// Otherwise they all show the name of the thread that made them.
+fn name_title_thread(images: &[(Arc<LoadedImage>, bool)]) {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadQuerySetWin32StartAddress};
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadDescription};
+    let mut start = 0usize;
+    // SAFETY: writes one pointer-sized start address of the calling thread.
+    let status = unsafe {
+        NtQueryInformationThread(
+            GetCurrentThread(),
+            ThreadQuerySetWin32StartAddress,
+            (&raw mut start).cast(),
+            size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    let title = images.iter().any(|(image, _)| {
+        (image.base()..image.base() + image.info().size_of_image as usize).contains(&start)
+    });
+    if status != 0 || !title {
+        return;
+    }
+    // SAFETY: plain query.
+    let id = unsafe { GetCurrentThreadId() };
+    let name: Vec<u16> = format!("title-{id}").encode_utf16().chain([0]).collect();
+    // SAFETY: the calling thread's pseudo handle and a terminated name.
+    unsafe { SetThreadDescription(GetCurrentThread(), name.as_ptr()) };
 }
 
 /// Whether Rust's std started this thread (its start routine is in our

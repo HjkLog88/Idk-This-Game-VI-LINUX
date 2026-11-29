@@ -250,16 +250,10 @@ limits them. This scales the displayed image; it does not change the
 console render resolution or the swap-chain buffers. With the variable
 unset, window sizing is unchanged.
 
-Input: XInput pads. With none connected the keyboard is a pad while the
-title's window has focus:
-
-| Keys | Pad |
-|------|-----|
-| W A S D / I J K L | left / right stick |
-| arrows | D-pad |
-| Enter, Backspace, X, Y | A, B, X, Y |
-| Q / E, Z / C | shoulders, triggers |
-| F / H | stick clicks |
+Input: XInput pads. While the title's window has focus, the keyboard and the
+mouse drive a pad too, laid out as a PC game is played (W A S D and the mouse,
+Shift to sprint, Caps Lock for the driving keys): [controls.md](controls.md)
+lists every key.
 | Esc, Tab | Menu, View |
 
 ## Commands

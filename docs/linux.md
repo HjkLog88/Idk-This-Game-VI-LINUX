@@ -30,6 +30,9 @@ DLSS и генерация кадров: файлы NVIDIA (Streamline, ~70 МБ
 если DLSS выбран в F1 (или спрашивает один раз при `--dlss` не `off`): под Wine слой их скачать не может.
 Режим меняется в F1, сохраняется сразу и применяется при следующем запуске.
 
+Управление с клавиатуры и мыши, как в играх на ПК (WASD, мышь — камера, Shift — бег, Caps Lock — клавиши
+вождения): [controls.md](controls.md). Мышь включена по умолчанию (F1 → MOUSE LOOK).
+
 `build.sh diag --install` даёт `victory-linux-diag.exe` (`play.sh --build diag`), `build.sh linuxprof` — release
 с frame pointers для `perf`. Пути: `VICTORY_LINUX_GAME`, `VICTORY_PREFIX`, `VICTORY_PROTON`.
 

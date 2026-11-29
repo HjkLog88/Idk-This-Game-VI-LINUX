@@ -1,0 +1,73 @@
+# Keyboard and mouse
+
+The title reads a gamepad. While its window has focus, the keyboard and the mouse drive one
+stand-in pad (`crates/victory-hle/src/modules/gameinput.rs`), merged with any real pad connected,
+so both can be used at once. What each pad button does is the title's: the "action" column is
+what it does in a game of this kind, and can differ.
+
+## On foot
+
+| Key | Pad | Action |
+|-----|-----|--------|
+| W A S D | left stick | move |
+| Left Alt + W A S D | left stick half way | walk |
+| mouse | right stick | camera |
+| I J K L | right stick | camera (keys) |
+| left mouse button | right trigger | shoot, attack |
+| right mouse button | left trigger | aim |
+| Z | left trigger | aim (without the mouse) |
+| Shift | A | sprint; confirm in menus |
+| Space | X | jump |
+| F | Y | enter or leave a vehicle |
+| R | B | reload, melee; back in menus |
+| Q, Tab, mouse back button | left shoulder | weapon wheel |
+| E, mouse forward button | right shoulder | cover |
+| Ctrl | left stick click | crouch |
+| C, H, middle mouse button | right stick click | look behind |
+| V | View | camera mode, map |
+| Esc | Menu | pause |
+| arrows | D-pad | phone, radio, quick actions |
+| T | D-pad up | phone |
+| Enter, Backspace | A, B | confirm, back |
+| X, Y | X, Y | the pad's buttons of those names |
+
+## Driving
+
+**Caps Lock** turns the driving keys on, and again off (the log says `driving keys (Caps Lock)`).
+They stay on until it is pressed again: turn them off when you leave the vehicle.
+
+| Key | Pad | Action |
+|-----|-----|--------|
+| W | right trigger | gas |
+| S | left trigger | brake, reverse |
+| A D | left stick | steer |
+| Space | right shoulder | handbrake |
+| mouse | right stick | camera |
+| left and right mouse buttons | triggers | gas and brake too |
+
+All the other keys are as on foot.
+
+## Letters on other layouts
+
+Letter keys count by where they are, not by what the layout prints on them. The letters above are
+where a US keyboard has them, so on AZERTY W A S D are the keys marked Z Q S D.
+
+## Settings
+
+The F1 menu's MOUSE LOOK turns the mouse off and on (on unless `VICTORY_MOUSE_CAPTURE=0`; applied at
+the next start). With it on, the pointer is hidden and kept in the window. Alt+Tab, or another window
+taking focus, lets it go.
+
+Environment variables, read at the start (`scripts/linux/play.sh ... -- --set NAME=value`):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `VICTORY_MOUSE_SPEED` | 1200 | mouse speed, in pixels a second, that turns the camera at full speed; lower is more sensitive |
+| `VICTORY_MOUSE_DEADZONE` | 0.15 | the least push the mouse gives the stick, which games ignore below a dead zone; raise it if slow motion does not turn the camera, lower it if the camera drifts or jumps when you begin to move |
+| `VICTORY_MOUSE_INVERT` | off | `1`: up and down swapped |
+| `VICTORY_MOUSE_WARP` | on | `0`: the pointer is not put back in the middle of the window when it nears an edge, so the camera stops there |
+| `VICTORY_ONE_PAD` | on | `0`: a real pad is a device of its own, and the keyboard drives a pad only while none is connected |
+
+The mouse turns the camera through the stick, at a speed set by how fast the mouse moves. The camera
+stops when the mouse stops, but it does not turn by a fixed angle per inch the way it does in a PC
+game, and the title adds its own camera acceleration.

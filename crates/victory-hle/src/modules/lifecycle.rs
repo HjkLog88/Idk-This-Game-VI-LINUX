@@ -105,6 +105,14 @@ pub(super) fn enabled(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
+/// Whether the mouse is held in the window and turns the camera (on unless
+/// `VICTORY_MOUSE_CAPTURE=0`): the pointer hidden, kept in the window, and
+/// put back in its middle when it nears an edge (`VICTORY_MOUSE_WARP=0`:
+/// left where it is, as before, so the camera stops at the window's edge).
+pub(super) fn mouse_capture() -> bool {
+    std::env::var_os("VICTORY_MOUSE_CAPTURE").is_none_or(|v| v != "0")
+}
+
 fn fullscreen(hwnd: HWND) {
     if !enabled("VICTORY_FULLSCREEN") {
         return;
@@ -146,6 +154,8 @@ fn english_input() {
 struct MouseCapture {
     window: usize,
     center: (i32, i32),
+    /// How far from the center the pointer goes before it is put back.
+    reach: (i32, i32),
     reference: Option<(i32, i32)>,
     hidden: i32,
 }
@@ -153,7 +163,7 @@ static MOUSE_CAPTURE: std::sync::LazyLock<Mutex<MouseCapture>> =
     std::sync::LazyLock::new(|| Mutex::new(MouseCapture::default()));
 
 fn capture_mouse(hwnd: HWND, active: bool) {
-    if !enabled("VICTORY_MOUSE_CAPTURE") { return; }
+    if !mouse_capture() { return; }
     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: runs on the window thread; local geometry, balanced cursor count.
     unsafe {
@@ -182,11 +192,12 @@ fn capture_mouse(hwnd: HWND, active: bool) {
         if state.center != center { state.reference = None; }
         state.window = hwnd as usize;
         state.center = center;
+        state.reach = ((area.right - area.left) / 4, (area.bottom - area.top) / 4);
     }
 }
 
 pub(super) fn captured_mouse_delta() -> Option<(i64, i64)> {
-    if !enabled("VICTORY_MOUSE_CAPTURE") { return None; }
+    if !mouse_capture() { return None; }
     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: sampling and warping serialize with capture/focus messages.
     unsafe {
@@ -194,7 +205,11 @@ pub(super) fn captured_mouse_delta() -> Option<(i64, i64)> {
         let mut point = POINT::default();
         if wm::GetCursorPos(&mut point) == 0 { state.reference = None; return None; }
         let point = (point.x, point.y);
-        let warp = std::env::var_os("VICTORY_MOUSE_WARP").is_some_and(|v| v == "1");
+        // Put back only once it has gone a quarter of the window from the
+        // middle: put back at every look (8 ms), the moves Wine made of it
+        // kept the title from its first logo (a black screen, run 175).
+        let warp = std::env::var_os("VICTORY_MOUSE_WARP").is_none_or(|v| v != "0")
+            && ((point.0 - state.center.0).abs() > state.reach.0 || (point.1 - state.center.1).abs() > state.reach.1);
         let warped = (warp && wm::SetCursorPos(state.center.0, state.center.1) != 0)
             .then_some(state.center);
         Some(mouse_motion(&mut state.reference, point, warped))
@@ -536,7 +551,7 @@ mod tests {
 
     #[test]
     fn mouse_reference_handles_focus_reset_and_warp() {
-        if !enabled("VICTORY_MOUSE_CAPTURE") { assert_eq!(captured_mouse_delta(), None); }
+        if !mouse_capture() { assert_eq!(captured_mouse_delta(), None); }
         let mut reference = None;
         assert_eq!(mouse_motion(&mut reference, (480, 390), None), (0, 0));
         assert_eq!(mouse_motion(&mut reference, (500, 400), None), (20, 10));

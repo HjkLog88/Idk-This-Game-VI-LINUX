@@ -1,9 +1,9 @@
 //! `gameinput.dll`: input devices from the host. Gamepads come from XInput
 //! (host slots 0-3) and, in the slots XInput leaves empty, from HID
-//! ([`playstation`]: DualShock 4, DualSense, DualSense Edge); while none is
-//! connected, the keyboard drives one
-//! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
-//! too. A poll thread turns host state into readings (a new one per change)
+//! ([`playstation`]: DualShock 4, DualSense, DualSense Edge); the keyboard
+//! and the mouse drive one stand-in gamepad (`FALLBACK_BUTTONS`, `Look`;
+//! `docs/controls.md`), merged with them. The keyboard is a device of its
+//! own too. A poll thread turns host state into readings (a new one per change)
 //! and runs device callbacks on connect and disconnect.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
@@ -80,33 +80,55 @@ const DEVICES: usize = PADS + 3;
 const HISTORY: usize = 256;
 const POLL: Duration = Duration::from_millis(8);
 
-/// The keyboard's stand-in gamepad (key, button); README lists it.
-/// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C. The letters are
-/// where a US keyboard has them ([`pad_key`]): the same keys under the
-/// fingers on every layout (Z/Q/S/D on AZERTY).
-const FALLBACK_BUTTONS: [(u8, u32); 14] = [
+/// The keyboard's stand-in gamepad (key, button), laid out as a game on a
+/// PC is played; `docs/controls.md` lists it. Sticks: W/A/S/D left (Alt
+/// walks), the mouse right ([`Look`]; I/J/K/L too); triggers the right and
+/// left mouse buttons (Z the left one too); W and S the triggers instead
+/// while driving ([`Look::driving`], Caps Lock). The letters are where a US
+/// keyboard has them ([`pad_key`]): the same keys under the fingers on every
+/// layout (Z/Q/S/D on AZERTY). X and Y stay the pad's buttons of those names
+/// (the scripted keys, `VICTORY_KEYS`, press them so).
+const FALLBACK_BUTTONS: [(u8, u32); 23] = [
     (0x1B, MENU), // Esc
-    (0x09, VIEW), // Tab
+    (b'V', VIEW),
     (0x0D, A),    // Enter
+    (0xA0, A),    // Shift, left and right
+    (0xA1, A),
+    (0x20, X),    // Space
     (0x08, B),    // Backspace
+    (b'R', B),
+    (b'F', Y),
     (b'X', X),
     (b'Y', Y),
     (0x26, UP), // arrows
     (0x28, DOWN),
     (0x25, LEFT),
     (0x27, RIGHT),
+    (b'T', UP), // phone, as the D-pad's up
     (b'Q', LEFT_SHOULDER),
+    (0x09, LEFT_SHOULDER), // Tab
     (b'E', RIGHT_SHOULDER),
-    (b'F', LEFT_STICK),
+    (0xA2, LEFT_STICK), // Ctrl, left and right
+    (0xA3, LEFT_STICK),
+    (b'C', RIGHT_STICK),
     (b'H', RIGHT_STICK),
 ];
 
+/// Alt (left): the left stick half way, a walk.
+const WALK: u8 = 0xA4;
+/// Caps Lock: driving keys on and off ([`Look::driving`]).
+const DRIVING: u8 = 0x14;
+/// Space while driving: the right shoulder (the handbrake) for the X button.
+const SPACE: u8 = 0x20;
+
 /// Where the stand-in pad's letters are on the keyboard: scan code (set 1)
 /// and the letter a US layout prints there.
-const LETTER_POSITIONS: [(u32, u8); 16] = [
+const LETTER_POSITIONS: [(u32, u8); 19] = [
     (0x10, b'Q'),
     (0x11, b'W'),
     (0x12, b'E'),
+    (0x13, b'R'),
+    (0x14, b'T'),
     (0x15, b'Y'),
     (0x17, b'I'),
     (0x1E, b'A'),
@@ -120,6 +142,7 @@ const LETTER_POSITIONS: [(u32, u8); 16] = [
     (0x2C, b'Z'),
     (0x2D, b'X'),
     (0x2E, b'C'),
+    (0x2F, b'V'),
 ];
 
 /// The scan code of the stand-in pad's letter `vk` on a US layout.
@@ -208,25 +231,144 @@ trait Source: Send {
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
-fn fallback(keys: &[KeyState]) -> PadState {
+/// What the mouse adds to the stand-in pad, and whether the driving keys
+/// are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Extra {
+    /// The right stick the mouse's motion makes ([`Look`]).
+    look: (f32, f32),
+    /// Mouse buttons: left, right, middle, back, forward (bits 0 to 4).
+    buttons: u32,
+    driving: bool,
+}
+
+fn fallback(keys: &[KeyState], extra: Extra) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| pad_key(k) == vk) {
-            1.0
+            1.0_f32
         } else {
             0.0
         }
     };
-    PadState {
-        buttons: FALLBACK_BUTTONS
-            .iter()
-            .filter(|(vk, _)| on(*vk) != 0.0)
-            .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: on(b'Z'),
-        right_trigger: on(b'C'),
-        left_x: on(b'D') - on(b'A'),
-        left_y: on(b'W') - on(b'S'),
-        right_x: on(b'L') - on(b'J'),
-        right_y: on(b'I') - on(b'K'),
+    let mouse = |bit: u32| if extra.buttons >> bit & 1 != 0 { 1.0_f32 } else { 0.0 };
+    let mut buttons = FALLBACK_BUTTONS
+        .iter()
+        .filter(|(vk, _)| on(*vk) != 0.0)
+        .fold(0, |all, (_, bit)| all | bit);
+    for (bit, button) in [(2, RIGHT_STICK), (3, LEFT_SHOULDER), (4, RIGHT_SHOULDER)] {
+        if mouse(bit) != 0.0 {
+            buttons |= button;
+        }
+    }
+    let walk = if on(WALK) != 0.0 { 0.5 } else { 1.0 };
+    let mut pad = PadState {
+        buttons,
+        left_trigger: on(b'Z').max(mouse(1)),
+        right_trigger: mouse(0),
+        left_x: (on(b'D') - on(b'A')) * walk,
+        left_y: (on(b'W') - on(b'S')) * walk,
+        right_x: (on(b'L') - on(b'J') + extra.look.0).clamp(-1.0, 1.0),
+        right_y: (on(b'I') - on(b'K') + extra.look.1).clamp(-1.0, 1.0),
+    };
+    if extra.driving {
+        // Gas and brake; Space the handbrake.
+        pad.right_trigger = pad.right_trigger.max(on(b'W'));
+        pad.left_trigger = pad.left_trigger.max(on(b'S'));
+        pad.left_y = 0.0;
+        if on(SPACE) != 0.0 {
+            pad.buttons = pad.buttons & !X | RIGHT_SHOULDER;
+        }
+    }
+    pad
+}
+
+/// The mouse as the stand-in pad's right stick: its speed over the last few
+/// polls, as a share of [`Look::full`], bent so that slow motion still turns
+/// the camera ([`Look::bend`]); and the driving keys' switch.
+///
+/// A console title turns its camera at a speed the stick's push sets, so the
+/// mouse's speed is the push: the camera stops when the mouse does.
+#[derive(Debug, Default)]
+struct Look {
+    /// The mouse's position at the last poll.
+    last: Option<(i64, i64)>,
+    /// Motion and seconds of the last polls.
+    recent: std::collections::VecDeque<((f32, f32), f32)>,
+    at: Option<Instant>,
+    /// Caps Lock turned the driving keys on: W and S are the triggers (gas
+    /// and brake), Space the right shoulder (handbrake).
+    driving: bool,
+    switch_held: bool,
+}
+
+/// Mouse settings, from the environment once: pixels a second that push
+/// the stick all the way (`VICTORY_MOUSE_SPEED`, 1200; less is more
+/// sensitive), the stick's dead zone the bend steps over
+/// (`VICTORY_MOUSE_DEADZONE`, 0.15), and up and down swapped
+/// (`VICTORY_MOUSE_INVERT=1`).
+fn mouse_settings() -> (f32, f32, bool) {
+    static SETTINGS: std::sync::OnceLock<(f32, f32, bool)> = std::sync::OnceLock::new();
+    *SETTINGS.get_or_init(|| {
+        let number = |name: &str, default: f32, range: std::ops::RangeInclusive<f32>| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| range.contains(v)).unwrap_or(default)
+        };
+        (
+            number("VICTORY_MOUSE_SPEED", 1200.0, 50.0..=20000.0),
+            number("VICTORY_MOUSE_DEADZONE", 0.15, 0.0..=0.9),
+            std::env::var_os("VICTORY_MOUSE_INVERT").is_some_and(|v| v == "1"),
+        )
+    })
+}
+
+impl Look {
+    /// Polls whose motion is averaged: some 30 ms, which hides the steps
+    /// of a mouse read every 8 ms.
+    const POLLS: usize = 4;
+
+    /// The stick for the mouse at `mouse` now, and the switch for `keys`.
+    fn next(&mut self, mouse: Option<&MouseState>, keys: &[KeyState], now: Instant) -> Extra {
+        let held = keys.iter().any(|k| pad_key(k) == DRIVING);
+        if held && !self.switch_held {
+            self.driving = !self.driving;
+            tracing::info!(on = self.driving, "driving keys (Caps Lock)");
+        }
+        self.switch_held = held;
+        let Some(mouse) = mouse else {
+            *self = Look { driving: self.driving, switch_held: held, ..Look::default() };
+            return Extra { driving: self.driving, ..Extra::default() };
+        };
+        let seconds = self.at.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        self.at = Some(now);
+        let position = (mouse.position_x, mouse.position_y);
+        let motion = self.last.map_or((0.0, 0.0), |(x, y)| ((position.0 - x) as f32, (position.1 - y) as f32));
+        self.last = Some(position);
+        if self.recent.len() == Self::POLLS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((motion, seconds));
+        let (full, deadzone, invert) = mouse_settings();
+        let time: f32 = self.recent.iter().map(|r| r.1).sum();
+        let (dx, dy) = self.recent.iter().fold((0.0, 0.0), |(x, y), r| (x + r.0.0, y + r.0.1));
+        let look = if time > 0.0 {
+            // Screen y grows down; the stick's up is positive.
+            let (x, y) = (dx / time / full, -dy / time / full);
+            Self::bend(x, if invert { -y } else { y }, deadzone)
+        } else {
+            (0.0, 0.0)
+        };
+        Extra { look, buttons: mouse.buttons, driving: self.driving }
+    }
+
+    /// A push of `(x, y)` (1 is all the way) past the stick's dead zone,
+    /// which a title ignores: the least motion turns the camera a little,
+    /// in its direction.
+    fn bend(x: f32, y: f32, deadzone: f32) -> (f32, f32) {
+        let length = x.hypot(y);
+        if length < 1e-3 {
+            return (0.0, 0.0);
+        }
+        let pushed = deadzone + (1.0 - deadzone) * length.min(1.0);
+        (x / length * pushed, y / length * pushed)
     }
 }
 
@@ -441,6 +583,8 @@ struct Slot {
 }
 
 struct State {
+    /// The mouse as the stand-in pad's right stick.
+    look: Look,
     slots: [Slot; DEVICES],
     callbacks: Vec<Registration>,
     /// Asynchronous enumerations, delivered by the next poll.
@@ -490,6 +634,7 @@ impl Hub {
             source: Mutex::new(source),
             one_pad,
             state: Mutex::new(State {
+                look: Look::default(),
                 slots: Default::default(),
                 callbacks: Vec::new(),
                 pending: Vec::new(),
@@ -581,9 +726,10 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        let extra = self.look.next(mouse.as_ref(), &keys, Instant::now());
         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(fallback(&keys), merged);
+            let pad = pads.into_iter().flatten().fold(fallback(&keys, extra), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
@@ -592,7 +738,7 @@ impl State {
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys)));
+        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys, extra)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1857,10 +2003,9 @@ mod tests {
         assert_eq!(
             pad(r),
             PadState {
-                buttons: A,
+                buttons: A | RIGHT_STICK,
                 left_y: 1.0,
                 right_x: 1.0,
-                right_trigger: 1.0,
                 ..Default::default()
             }
         );
@@ -1873,17 +2018,62 @@ mod tests {
     fn the_stand_in_pad_reads_letters_by_their_place() {
         // An AZERTY keyboard: the key above S is marked Z, the one left of S is Q.
         let at = |scan_code, virtual_key| KeyState { scan_code, virtual_key, ..Default::default() };
-        let pad = fallback(&[at(0x11, b'Z'), at(0x1E, b'Q')]);
+        let pad = fallback(&[at(0x11, b'Z'), at(0x1E, b'Q')], Extra::default());
         assert_eq!((pad.left_x, pad.left_y, pad.left_trigger), (-1.0, 1.0, 0.0));
         // Its key marked W is in the bottom row, where the left trigger is; the one marked A is
         // the left shoulder's.
-        let pad = fallback(&[at(0x2C, b'W'), at(0x10, b'A')]);
+        let pad = fallback(&[at(0x2C, b'W'), at(0x10, b'A')], Extra::default());
         assert_eq!((pad.left_x, pad.left_y, pad.left_trigger), (0.0, 0.0, 1.0));
         assert_eq!(pad.buttons, LEFT_SHOULDER);
         // A letter in none of the pad's places presses nothing (Dvorak's S, right of L).
-        assert_eq!(fallback(&[at(0x27, b'S')]), PadState::default());
+        assert_eq!(fallback(&[at(0x27, b'S')], Extra::default()), PadState::default());
         // Keys that are no letters are the same on every layout.
-        assert_eq!(fallback(&[at(0x1C, 0x0D)]).buttons, A);
+        assert_eq!(fallback(&[at(0x1C, 0x0D)], Extra::default()).buttons, A);
+    }
+
+    #[test]
+    fn the_mouse_turns_the_camera_and_caps_lock_drives() {
+        let at = |scan_code, virtual_key| KeyState { scan_code, virtual_key, ..Default::default() };
+        let mut look = Look::default();
+        let start = Instant::now();
+        let mut mouse = MouseState::default();
+        assert_eq!(look.next(Some(&mouse), &[], start).look, (0.0, 0.0));
+        // Right and up: the stick right and up, past the dead zone.
+        let mut extra = Extra::default();
+        for i in 1..=4 {
+            mouse.position_x += 4;
+            mouse.position_y -= 4;
+            extra = look.next(Some(&mouse), &[], start + Duration::from_millis(8 * i));
+        }
+        let (full, deadzone, _) = mouse_settings();
+        let push = (500.0_f32.hypot(500.0) / full).min(1.0);
+        let pushed = deadzone + (1.0 - deadzone) * push;
+        assert!((extra.look.0 - pushed / 2.0_f32.sqrt()).abs() < 1e-3 && (extra.look.1 - extra.look.0).abs() < 1e-3, "{extra:?}");
+        // Still: centred again once the polls of motion are past.
+        for i in 5..=8 {
+            extra = look.next(Some(&mouse), &[], start + Duration::from_millis(8 * i));
+        }
+        assert_eq!(extra.look, (0.0, 0.0));
+        // Buttons: left the right trigger, right the left one.
+        mouse.buttons = 0b11;
+        let pad = fallback(&[], look.next(Some(&mouse), &[], start + Duration::from_millis(80)));
+        assert_eq!((pad.left_trigger, pad.right_trigger), (1.0, 1.0));
+        // Caps Lock, pressed and let go: W is the gas, Space the handbrake.
+        let caps = at(0x3A, DRIVING);
+        let w = at(0x11, b'W');
+        let space = at(0x39, SPACE);
+        assert!(look.next(None, &[caps], start).driving);
+        let extra = look.next(None, &[w, space], start);
+        let pad = fallback(&[w, space], extra);
+        assert_eq!((pad.right_trigger, pad.left_y, pad.buttons), (1.0, 0.0, RIGHT_SHOULDER));
+        // Pressed again: walking, Space jumps.
+        look.next(None, &[caps], start);
+        let extra = look.next(None, &[w, space], start);
+        let pad = fallback(&[w, space], extra);
+        assert_eq!((pad.right_trigger, pad.left_y, pad.buttons), (0.0, 1.0, X));
+        // Alt walks.
+        let alt = at(0x38, WALK);
+        assert_eq!(fallback(&[w, alt], extra).left_y, 0.5);
     }
 
     #[test]

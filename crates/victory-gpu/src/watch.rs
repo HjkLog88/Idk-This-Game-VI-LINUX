@@ -197,14 +197,23 @@ pub(crate) fn lock_waits(frames: f64) -> String {
     format!(
         "ranges held {}, journal read {}, journal noted in {}, guards {}; write faults opened under the guards' lock {locked:.0} \
          ({:.2} ms waiting for it, {:.2} ms holding it), without it {unlocked:.0} ({:.2} ms), going the locked way after all \
-         {fell:.0} (VICTORY_FAULT_UNLOCKED)",
+         {fell:.0} (VICTORY_FAULT_UNLOCKED); faults at the handler by what they were (number, ms): {}",
         of(0),
         of(1),
         of(2),
         of(3),
         waiting / 1e6,
         holding / 1e6,
-        opening / 1e6
+        opening / 1e6,
+        ["books", "not a write", "stored", "opened unlocked", "open already", "opened locked", "ours", "passed on"]
+            .iter()
+            .enumerate()
+            .map(|(i, what)| {
+                let [n, ns] = [0, 1].map(|j| FAULT_KINDS[i][j].swap(0, std::sync::atomic::Ordering::Relaxed));
+                format!("{what} {:.0} {:.2}", n as f64 / frames, ns as f64 / 1e6 / frames)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -1109,6 +1118,38 @@ thread_local! {
     /// [`unlocked`], for this thread's faults.
     static UNLOCKED_IN_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// What a fault that came to the handler turned out to be ([`FAULT_KINDS`]).
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy)]
+enum FaultKind {
+    /// A view in the runtime's books alone, made real.
+    Soft = 0,
+    /// Not a write (a read of memory away), not ours.
+    NotWrite = 1,
+    /// A write the handler made itself (`crate::titlewrite`).
+    Stored = 2,
+    /// A guarded block opened without the guards' lock.
+    Unlocked = 3,
+    /// Open by the time it was looked at (another thread opened it).
+    AlreadyOpen = 4,
+    /// A guarded block opened under the guards' lock.
+    Locked = 5,
+    /// A fault of a copy of ours.
+    Ours = 6,
+    /// Passed on: none of ours.
+    Passed = 7,
+}
+
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    static FAULT_KIND: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Diagnostics, since the last line: faults by [`FaultKind`], and the
+/// nanoseconds the handler took for them.
+#[cfg(feature = "diagnostics")]
+static FAULT_KINDS: [[std::sync::atomic::AtomicU64; 2]; 8] = [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 8];
 
 /// Diagnostics, since the last line: write faults opened under the lock,
 /// nanoseconds waiting for it, nanoseconds holding it; opened without it,
@@ -3161,6 +3202,22 @@ pub(crate) fn install() {
         EXCEPTION_POINTERS,
     };
     unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
+        #[cfg(feature = "diagnostics")]
+        FAULT_KIND.set(FaultKind::Passed as u8);
+        // SAFETY: as the system calls it.
+        let out = unsafe { look_at(info) };
+        #[cfg(feature = "diagnostics")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let kind = usize::from(FAULT_KIND.get());
+            FAULT_KINDS[kind][0].fetch_add(1, Relaxed);
+            FAULT_KINDS[kind][1].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+        }
+        out
+    }
+    unsafe fn look_at(info: *mut EXCEPTION_POINTERS) -> i32 {
         let _fault = crate::timeline::span("a fault looked at");
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
@@ -3187,12 +3244,16 @@ pub(crate) fn install() {
                 None => materialize(r.ExceptionInformation[1], 1),
             }
         {
+            #[cfg(feature = "diagnostics")]
+            FAULT_KIND.set(FaultKind::Soft as u8);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE
         {
+            #[cfg(feature = "diagnostics")]
+            FAULT_KIND.set(if ours.is_some() { FaultKind::Ours } else { FaultKind::NotWrite } as u8);
             return match ours {
                 Some(exit) => fail(exit),
                 None if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
@@ -3212,12 +3273,15 @@ pub(crate) fn install() {
             // SAFETY: the context the system passes, to go on from.
             && crate::titlewrite::store(unsafe { &mut *context }, at)
         {
+            #[cfg(feature = "diagnostics")]
+            FAULT_KIND.set(FaultKind::Stored as u8);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         if unlocked() && PROTECTED.any(block, block + 1) {
             if open_unlocked(block) {
                 #[cfg(feature = "diagnostics")]
                 {
+                    FAULT_KIND.set(FaultKind::Unlocked as u8);
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);
                     crate::faultbook::note(crate::faultbook::What::Site, r.ExceptionAddress as usize, block, 0);
                 }
@@ -3247,6 +3311,8 @@ pub(crate) fn install() {
             if !PROTECTED.any(block, block + 1) && writable(at) {
                 #[cfg(feature = "diagnostics")]
                 crate::faultbook::note(crate::faultbook::What::Open, block, 0, 0);
+                #[cfg(feature = "diagnostics")]
+                FAULT_KIND.set(FaultKind::AlreadyOpen as u8);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             #[cfg(feature = "diagnostics")]
@@ -3262,6 +3328,7 @@ pub(crate) fn install() {
                 drop(g);
                 #[cfg(feature = "diagnostics")]
                 {
+                    FAULT_KIND.set(FaultKind::Locked as u8);
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);
                     let ns = waited.as_nanos().min(u128::from(u32::MAX)) as usize;
                     let held = (began.elapsed() - waited).as_nanos() as u64;
@@ -3275,8 +3342,12 @@ pub(crate) fn install() {
             }
         }
         if writable(at) {
+            #[cfg(feature = "diagnostics")]
+            FAULT_KIND.set(FaultKind::AlreadyOpen as u8);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
+        #[cfg(feature = "diagnostics")]
+        FAULT_KIND.set(if ours.is_some() { FaultKind::Ours } else { FaultKind::Passed } as u8);
         match ours {
             Some(exit) => fail(exit),
             None if came_back(at, true) => EXCEPTION_CONTINUE_EXECUTION,

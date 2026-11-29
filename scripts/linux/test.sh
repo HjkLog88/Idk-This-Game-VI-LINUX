@@ -15,7 +15,8 @@ repo="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 prefix="${VICTORY_PREFIX:-$HOME/.local/share/victory-proton/pfx}"
 # VI-WINE (linux/wine/README.md) when it is built beside this repository: GE-Proton11-14 with an ntdll.so that
-# holds Wine's memory lock less (cutscene 7 to 16 fps, runs 35-36; ten minutes without a fault, run 37).
+# holds Wine's memory lock less around mappings (cutscene ~9 to 13-16 fps, runs 42, 46-47; ten minutes without a
+# fault, run 37).
 proton_ge="$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64"
 proton_vi="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)/VI-WINE/proton"
 [[ -x "$proton_vi/files/bin/wine" ]] || proton_vi="$proton_ge"

@@ -34,7 +34,7 @@ DLSS и генерация кадров: файлы NVIDIA (Streamline, ~70 МБ
 с frame pointers для `perf`. Пути: `VICTORY_LINUX_GAME`, `VICTORY_PREFIX`, `VICTORY_PROTON`.
 
 Wine: если рядом с репозиторием собран `../VI-WINE/proton` (GE-Proton11-14 со своим `ntdll.so`, меньше держит
-блокировку памяти Wine: ролик ~7 → ~16 fps), `play.sh` и `test.sh` берут его, иначе GE-Proton11-14. Как собрать —
+блокировку памяти Wine вокруг отображений: ролик ~9 → 13-16 fps), `play.sh` и `test.sh` берут его, иначе GE-Proton11-14. Как собрать —
 `linux/wine/README.md`.
 
 Что `play.sh` выставляет со стороны Wine: `WINEDEBUG=-all`, ntsync (Wine этой сборки берёт `/dev/ntsync` сам),

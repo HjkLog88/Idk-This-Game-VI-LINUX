@@ -62,12 +62,15 @@ Environment variables, read at the start (`scripts/linux/play.sh ... -- --set NA
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `VICTORY_MOUSE_SPEED` | 1200 | mouse speed, in pixels a second, that turns the camera at full speed; lower is more sensitive |
+| `VICTORY_MOUSE_SPEED` | 2500 | mouse speed, in pixels a second, that turns the camera at full speed; lower is more sensitive |
 | `VICTORY_MOUSE_DEADZONE` | 0.15 | the least push the mouse gives the stick, which games ignore below a dead zone; raise it if slow motion does not turn the camera, lower it if the camera drifts or jumps when you begin to move |
+| `VICTORY_MOUSE_CURVE` | 0.5 | the power the mouse's speed is raised to before it is the stick's push; higher makes slow motion slower and fast motion no faster |
 | `VICTORY_MOUSE_INVERT` | off | `1`: up and down swapped |
 | `VICTORY_MOUSE_WARP` | on | `0`: the pointer is not put back in the middle of the window when it nears an edge, so the camera stops there |
 | `VICTORY_ONE_PAD` | on | `0`: a real pad is a device of its own, and the keyboard drives a pad only while none is connected |
+| `VICTORY_TITLE_KEYS` | off | `1`: the title also sees the keyboard as a keyboard. It reads one, and with the keys driving the pad too, W now and then did not walk |
 
-The mouse turns the camera through the stick, at a speed set by how fast the mouse moves. The camera
-stops when the mouse stops, but it does not turn by a fixed angle per inch the way it does in a PC
-game, and the title adds its own camera acceleration.
+The title reads no mouse, only the pad (and a keyboard, which it is not shown). So the mouse turns
+the camera through the stick, at a speed set by how fast the mouse moves. The camera stops when the
+mouse stops, but it does not turn by a fixed angle per inch the way it does in a PC game: the title
+has a top turning speed, and adds its own camera acceleration.

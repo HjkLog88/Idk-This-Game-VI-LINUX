@@ -282,9 +282,20 @@ fn fallback(keys: &[KeyState], extra: Extra) -> PadState {
     pad
 }
 
+/// The keys the title's keyboard device shows: none (the device is there,
+/// with nothing pressed) unless `VICTORY_TITLE_KEYS=1`. The title reads the
+/// keyboard's readings as well as the pad's, and the keys drive the pad:
+/// with both, W pressed was now and then not a walk.
+fn title_keys(keys: Vec<KeyState>) -> Vec<KeyState> {
+    static SHOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let shown = cfg!(test) || *SHOWN.get_or_init(|| std::env::var_os("VICTORY_TITLE_KEYS").is_some_and(|v| v == "1"));
+    if shown { keys } else { Vec::new() }
+}
+
 /// The mouse as the stand-in pad's right stick: its speed over the last few
-/// polls, as a share of [`Look::full`], bent so that slow motion still turns
-/// the camera ([`Look::bend`]); and the driving keys' switch.
+/// polls, as a share of the speed that pushes it all the way, bent so that
+/// slow motion still turns the camera ([`Look::bend`]); and the driving
+/// keys' switch.
 ///
 /// A console title turns its camera at a speed the stick's push sets, so the
 /// mouse's speed is the push: the camera stops when the mouse does.
@@ -302,28 +313,31 @@ struct Look {
 }
 
 /// Mouse settings, from the environment once: pixels a second that push
-/// the stick all the way (`VICTORY_MOUSE_SPEED`, 1200; less is more
+/// the stick all the way (`VICTORY_MOUSE_SPEED`, 2500; less is more
 /// sensitive), the stick's dead zone the bend steps over
-/// (`VICTORY_MOUSE_DEADZONE`, 0.15), and up and down swapped
-/// (`VICTORY_MOUSE_INVERT=1`).
-fn mouse_settings() -> (f32, f32, bool) {
-    static SETTINGS: std::sync::OnceLock<(f32, f32, bool)> = std::sync::OnceLock::new();
+/// (`VICTORY_MOUSE_DEADZONE`, 0.15), the power the push is raised to
+/// (`VICTORY_MOUSE_CURVE`, 0.5: a title turns at a speed that grows as about
+/// the push's square, so a mouse twice as fast turns it about twice as
+/// fast), and up and down swapped (`VICTORY_MOUSE_INVERT=1`).
+fn mouse_settings() -> (f32, f32, f32, bool) {
+    static SETTINGS: std::sync::OnceLock<(f32, f32, f32, bool)> = std::sync::OnceLock::new();
     *SETTINGS.get_or_init(|| {
         let number = |name: &str, default: f32, range: std::ops::RangeInclusive<f32>| {
             std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| range.contains(v)).unwrap_or(default)
         };
         (
-            number("VICTORY_MOUSE_SPEED", 1200.0, 50.0..=20000.0),
+            number("VICTORY_MOUSE_SPEED", 2500.0, 50.0..=50000.0),
             number("VICTORY_MOUSE_DEADZONE", 0.15, 0.0..=0.9),
+            number("VICTORY_MOUSE_CURVE", 0.5, 0.2..=2.0),
             std::env::var_os("VICTORY_MOUSE_INVERT").is_some_and(|v| v == "1"),
         )
     })
 }
 
 impl Look {
-    /// Polls whose motion is averaged: some 30 ms, which hides the steps
-    /// of a mouse read every 8 ms.
-    const POLLS: usize = 4;
+    /// Polls whose motion is averaged: some 16 ms, which hides the steps
+    /// of a mouse read every 8 ms (four, 30 ms, lagged behind the hand).
+    const POLLS: usize = 2;
 
     /// The stick for the mouse at `mouse` now, and the switch for `keys`.
     fn next(&mut self, mouse: Option<&MouseState>, keys: &[KeyState], now: Instant) -> Extra {
@@ -346,13 +360,13 @@ impl Look {
             self.recent.pop_front();
         }
         self.recent.push_back((motion, seconds));
-        let (full, deadzone, invert) = mouse_settings();
+        let (full, deadzone, curve, invert) = mouse_settings();
         let time: f32 = self.recent.iter().map(|r| r.1).sum();
         let (dx, dy) = self.recent.iter().fold((0.0, 0.0), |(x, y), r| (x + r.0.0, y + r.0.1));
         let look = if time > 0.0 {
             // Screen y grows down; the stick's up is positive.
             let (x, y) = (dx / time / full, -dy / time / full);
-            Self::bend(x, if invert { -y } else { y }, deadzone)
+            Self::bend(x, if invert { -y } else { y }, deadzone, curve)
         } else {
             (0.0, 0.0)
         };
@@ -362,12 +376,12 @@ impl Look {
     /// A push of `(x, y)` (1 is all the way) past the stick's dead zone,
     /// which a title ignores: the least motion turns the camera a little,
     /// in its direction.
-    fn bend(x: f32, y: f32, deadzone: f32) -> (f32, f32) {
+    fn bend(x: f32, y: f32, deadzone: f32, curve: f32) -> (f32, f32) {
         let length = x.hypot(y);
         if length < 1e-3 {
             return (0.0, 0.0);
         }
-        let pushed = deadzone + (1.0 - deadzone) * length.min(1.0);
+        let pushed = deadzone + (1.0 - deadzone) * length.min(1.0).powf(curve);
         (x / length * pushed, y / length * pushed)
     }
 }
@@ -731,7 +745,7 @@ impl State {
         if one_pad {
             let pad = pads.into_iter().flatten().fold(fallback(&keys, extra), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
-            self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+            self.update(devices, KEYBOARD, Some(Value::Keys(title_keys(keys))), now, &mut events);
             return events;
         }
         let any_pad = pads.iter().any(Option::is_some);
@@ -740,7 +754,7 @@ impl State {
         }
         let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys, extra)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        self.update(devices, KEYBOARD, Some(Value::Keys(title_keys(keys))), now, &mut events);
         events
     }
 
@@ -898,7 +912,19 @@ extern "system" fn current_reading(
         sequence = found.map(|r| r.sequence),
         "current reading"
     );
+    asked_for(kind, "current");
     hand(out, found)
+}
+
+/// Says once of each kind of reading the title asks for (`how`: current,
+/// next, previous) that it does.
+fn asked_for(kind: u32, how: &str) {
+    static SEEN: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+    let mut seen = lock(&SEEN);
+    if !seen.iter().any(|(k, h)| *k == kind && h == how) {
+        seen.push((kind, how.to_owned()));
+        tracing::info!(kind = format_args!("{kind:#x}"), how, "the title reads input of this kind");
+    }
 }
 
 /// The reading after (`forward`) or before `reference` on its device.
@@ -933,6 +959,7 @@ fn relative(
     {
         return fail(out, REFERENCE_TOO_OLD);
     }
+    asked_for(kind, if forward { "next" } else { "previous" });
     let wanted = |r: &&Ref| r.kind() & kind != 0;
     let found = if forward {
         history
@@ -1685,13 +1712,32 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
+    /// Whether the title's window has the keyboard: a window of ours is
+    /// the foreground one, or was a moment ago. Under Wine the foreground
+    /// window can be none for a moment while the pointer is put back
+    /// (`lifecycle`), and a key held through it was let go and pressed again
+    /// (walking stopped). Each change is said.
     fn focused() -> bool {
+        const GRACE: Duration = Duration::from_millis(300);
+        static LAST: std::sync::Mutex<(Option<Instant>, bool)> = std::sync::Mutex::new((None, false));
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
-        unsafe {
-            GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
-            process == GetCurrentProcessId()
+        let (now_ours, window) = unsafe {
+            let window = GetForegroundWindow();
+            GetWindowThreadProcessId(window, &mut process);
+            (process == GetCurrentProcessId(), window as usize)
+        };
+        let mut last = super::lock(&LAST);
+        let now = Instant::now();
+        if now_ours {
+            last.0 = Some(now);
         }
+        let focused = last.0.is_some_and(|at| now.duration_since(at) < GRACE);
+        if now_ours != last.1 {
+            last.1 = now_ours;
+            tracing::info!(ours = now_ours, window = format_args!("{window:#x}"), keys_kept = focused, "foreground window");
+        }
+        focused
     }
 
     #[test]
@@ -2045,9 +2091,9 @@ mod tests {
             mouse.position_y -= 4;
             extra = look.next(Some(&mouse), &[], start + Duration::from_millis(8 * i));
         }
-        let (full, deadzone, _) = mouse_settings();
+        let (full, deadzone, curve, _) = mouse_settings();
         let push = (500.0_f32.hypot(500.0) / full).min(1.0);
-        let pushed = deadzone + (1.0 - deadzone) * push;
+        let pushed = deadzone + (1.0 - deadzone) * push.powf(curve);
         assert!((extra.look.0 - pushed / 2.0_f32.sqrt()).abs() < 1e-3 && (extra.look.1 - extra.look.0).abs() < 1e-3, "{extra:?}");
         // Still: centred again once the polls of motion are past.
         for i in 5..=8 {

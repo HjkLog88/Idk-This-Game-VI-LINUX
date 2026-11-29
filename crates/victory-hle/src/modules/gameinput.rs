@@ -303,19 +303,25 @@ fn title_keys(keys: Vec<KeyState>) -> Vec<KeyState> {
 struct Look {
     /// The mouse's position at the last poll.
     last: Option<(i64, i64)>,
-    /// Motion and seconds of the last polls.
-    recent: std::collections::VecDeque<((f32, f32), f32)>,
-    at: Option<Instant>,
+    /// The motion of the polls of the last [`Look::WINDOW`], and when.
+    recent: std::collections::VecDeque<(Instant, (f32, f32))>,
+    /// For the log: since `said`, the motion and the polls with the stick
+    /// pushed, of all polls.
+    said: Option<Instant>,
+    moved: f32,
+    pushed: u32,
+    polls: u32,
     /// Caps Lock turned the driving keys on: W and S are the triggers (gas
     /// and brake), Space the right shoulder (handbrake).
     driving: bool,
     switch_held: bool,
 }
 
-/// Mouse settings, from the environment once: pixels a second that push
-/// the stick all the way (`VICTORY_MOUSE_SPEED`, 2500; less is more
-/// sensitive), the stick's dead zone the bend steps over
-/// (`VICTORY_MOUSE_DEADZONE`, 0.15), the power the push is raised to
+/// Mouse settings, from the environment once: the mouse's counts a second
+/// that push the stick all the way (`VICTORY_MOUSE_SPEED`, 1000; less is
+/// more sensitive), the least push of a mouse that moves at all
+/// (`VICTORY_MOUSE_DEADZONE`, 0.35: past the stick's dead zone, and the
+/// camera turns at once, as with I/J/K/L), the power the push is raised to
 /// (`VICTORY_MOUSE_CURVE`, 0.5: a title turns at a speed that grows as about
 /// the push's square, so a mouse twice as fast turns it about twice as
 /// fast), and up and down swapped (`VICTORY_MOUSE_INVERT=1`).
@@ -326,8 +332,8 @@ fn mouse_settings() -> (f32, f32, f32, bool) {
             std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| range.contains(v)).unwrap_or(default)
         };
         (
-            number("VICTORY_MOUSE_SPEED", 2500.0, 50.0..=50000.0),
-            number("VICTORY_MOUSE_DEADZONE", 0.15, 0.0..=0.9),
+            number("VICTORY_MOUSE_SPEED", 1000.0, 50.0..=50000.0),
+            number("VICTORY_MOUSE_DEADZONE", 0.35, 0.0..=0.95),
             number("VICTORY_MOUSE_CURVE", 0.5, 0.2..=2.0),
             std::env::var_os("VICTORY_MOUSE_INVERT").is_some_and(|v| v == "1"),
         )
@@ -335,9 +341,12 @@ fn mouse_settings() -> (f32, f32, f32, bool) {
 }
 
 impl Look {
-    /// Polls whose motion is averaged: some 16 ms, which hides the steps
-    /// of a mouse read every 8 ms (four, 30 ms, lagged behind the hand).
-    const POLLS: usize = 2;
+    /// How long the mouse's motion is averaged over. The motion comes when
+    /// the title's thread takes its window's messages, once a frame (66 ms
+    /// at 15 frames a second): averaged over 16 ms, the stick was pushed for
+    /// a poll and let go for the next seven, and the title's camera, which
+    /// gathers speed only while the stick is held, did not turn.
+    const WINDOW: Duration = Duration::from_millis(120);
 
     /// The stick for the mouse at `mouse` now, and the switch for `keys`.
     fn next(&mut self, mouse: Option<&MouseState>, keys: &[KeyState], now: Instant) -> Extra {
@@ -351,26 +360,42 @@ impl Look {
             *self = Look { driving: self.driving, switch_held: held, ..Look::default() };
             return Extra { driving: self.driving, ..Extra::default() };
         };
-        let seconds = self.at.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
-        self.at = Some(now);
         let position = (mouse.position_x, mouse.position_y);
         let motion = self.last.map_or((0.0, 0.0), |(x, y)| ((position.0 - x) as f32, (position.1 - y) as f32));
         self.last = Some(position);
-        if self.recent.len() == Self::POLLS {
+        while self.recent.front().is_some_and(|r| now.saturating_duration_since(r.0) >= Self::WINDOW) {
             self.recent.pop_front();
         }
-        self.recent.push_back((motion, seconds));
+        if motion != (0.0, 0.0) {
+            self.recent.push_back((now, motion));
+        }
         let (full, deadzone, curve, invert) = mouse_settings();
-        let time: f32 = self.recent.iter().map(|r| r.1).sum();
-        let (dx, dy) = self.recent.iter().fold((0.0, 0.0), |(x, y), r| (x + r.0.0, y + r.0.1));
-        let look = if time > 0.0 {
-            // Screen y grows down; the stick's up is positive.
-            let (x, y) = (dx / time / full, -dy / time / full);
-            Self::bend(x, if invert { -y } else { y }, deadzone, curve)
-        } else {
-            (0.0, 0.0)
-        };
+        let (dx, dy) = self.recent.iter().fold((0.0, 0.0), |(x, y), r| (x + r.1.0, y + r.1.1));
+        let time = Self::WINDOW.as_secs_f32();
+        // Screen y grows down; the stick's up is positive.
+        let (x, y) = (dx / time / full, -dy / time / full);
+        let look = Self::bend(x, if invert { -y } else { y }, deadzone, curve);
+        self.tell(now, motion, look);
         Extra { look, buttons: mouse.buttons, driving: self.driving }
+    }
+
+    /// Every 5 s that the mouse moved, the log says how much and how hard
+    /// it pushed the stick.
+    fn tell(&mut self, now: Instant, motion: (f32, f32), look: (f32, f32)) {
+        let since = *self.said.get_or_insert(now);
+        self.moved += motion.0.abs() + motion.1.abs();
+        self.polls += 1;
+        self.pushed += u32::from(look != (0.0, 0.0));
+        if now.saturating_duration_since(since) >= Duration::from_secs(5) {
+            if self.moved > 0.0 {
+                tracing::info!(
+                    counts = self.moved,
+                    pushed = format_args!("{} of {} polls", self.pushed, self.polls),
+                    "mouse, last 5 s: its motion, and the polls it pushed the stick"
+                );
+            }
+            (self.said, self.moved, self.pushed, self.polls) = (Some(now), 0.0, 0, 0);
+        }
     }
 
     /// A push of `(x, y)` (1 is all the way) past the stick's dead zone,
@@ -2092,13 +2117,15 @@ mod tests {
             extra = look.next(Some(&mouse), &[], start + Duration::from_millis(8 * i));
         }
         let (full, deadzone, curve, _) = mouse_settings();
-        let push = (500.0_f32.hypot(500.0) / full).min(1.0);
+        let speed = 16.0 / Look::WINDOW.as_secs_f32();
+        let push = (speed.hypot(speed) / full).min(1.0);
         let pushed = deadzone + (1.0 - deadzone) * push.powf(curve);
         assert!((extra.look.0 - pushed / 2.0_f32.sqrt()).abs() < 1e-3 && (extra.look.1 - extra.look.0).abs() < 1e-3, "{extra:?}");
-        // Still: centred again once the polls of motion are past.
-        for i in 5..=8 {
-            extra = look.next(Some(&mouse), &[], start + Duration::from_millis(8 * i));
-        }
+        // Motion that comes once a frame holds the stick between.
+        let held = look.next(Some(&mouse), &[], start + Duration::from_millis(100));
+        assert_eq!(held.look, extra.look);
+        // Still: centred again once the window is past.
+        extra = look.next(Some(&mouse), &[], start + Duration::from_millis(200));
         assert_eq!(extra.look, (0.0, 0.0));
         // Buttons: left the right trigger, right the left one.
         mouse.buttons = 0b11;

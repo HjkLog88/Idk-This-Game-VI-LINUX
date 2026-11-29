@@ -62,8 +62,8 @@ Environment variables, read at the start (`scripts/linux/play.sh ... -- --set NA
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `VICTORY_MOUSE_SPEED` | 2500 | mouse speed, in pixels a second, that turns the camera at full speed; lower is more sensitive |
-| `VICTORY_MOUSE_DEADZONE` | 0.15 | the least push the mouse gives the stick, which games ignore below a dead zone; raise it if slow motion does not turn the camera, lower it if the camera drifts or jumps when you begin to move |
+| `VICTORY_MOUSE_SPEED` | 1000 | mouse speed, in the mouse's counts a second, that pushes the stick all the way; lower is more sensitive |
+| `VICTORY_MOUSE_DEADZONE` | 0.35 | the least push a mouse that moves at all gives the stick (1 is all the way, as with I/J/K/L); raise it if slow motion turns the camera too little, lower it if it jumps when you begin to move |
 | `VICTORY_MOUSE_CURVE` | 0.5 | the power the mouse's speed is raised to before it is the stick's push; higher makes slow motion slower and fast motion no faster |
 | `VICTORY_MOUSE_INVERT` | off | `1`: up and down swapped |
 | `VICTORY_MOUSE_WARP` | on | `0`: the pointer is not put back in the middle of the window when it nears an edge, so the camera stops there |
@@ -72,7 +72,9 @@ Environment variables, read at the start (`scripts/linux/play.sh ... -- --set NA
 
 The mouse is read by its raw input, as a PC game reads it (the pointer's position, the way before,
 stood still under Wine with the pointer hidden and held in the window). The log says `the mouse is
-read by its raw input` once it is. The title reads no mouse, only the pad (and a keyboard, which it is not shown). So the mouse turns
-the camera through the stick, at a speed set by how fast the mouse moves. The camera stops when the
-mouse stops, but it does not turn by a fixed angle per inch the way it does in a PC game: the title
-has a top turning speed, and adds its own camera acceleration.
+read by its raw input` once it is. The title reads no mouse, only the pad (and a keyboard, which it
+is not shown). So the mouse turns the camera through the stick, as I/J/K/L do: while it moves, the
+stick is held, harder the faster it moves (its speed over the last 120 ms: the motion comes once a
+frame), and let go a moment after it stops. It does not turn the camera by a fixed angle per inch the
+way a PC game does: the title has a top turning speed, and gathers speed while the stick is held.
+Every 5 s that the mouse moved, the log says how much and in how many polls it pushed the stick.

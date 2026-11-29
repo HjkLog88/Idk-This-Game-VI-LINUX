@@ -33,8 +33,9 @@ what it does in a game of this kind, and can differ.
 
 ## Driving
 
-**Caps Lock** turns the driving keys on, and again off (the log says `driving keys (Caps Lock)`).
-They stay on until it is pressed again: turn them off when you leave the vehicle.
+**G** turns the driving keys on, and again off; **F** (out of the vehicle) turns them off too. The
+log says `driving keys`. While they are on, W does not walk: if W stops walking, press G. (Not Caps
+Lock, which switches the keyboard's language on many desktops.)
 
 | Key | Pad | Action |
 |-----|-----|--------|

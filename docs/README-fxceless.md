@@ -252,7 +252,7 @@ unset, window sizing is unchanged.
 
 Input: XInput pads. While the title's window has focus, the keyboard and the
 mouse drive a pad too, laid out as a PC game is played (W A S D and the mouse,
-Shift to sprint, Caps Lock for the driving keys): [controls.md](controls.md)
+Shift to sprint, G for the driving keys): [controls.md](controls.md)
 lists every key.
 | Esc, Tab | Menu, View |
 

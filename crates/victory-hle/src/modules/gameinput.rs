@@ -84,7 +84,7 @@ const POLL: Duration = Duration::from_millis(8);
 /// PC is played; `docs/controls.md` lists it. Sticks: W/A/S/D left (Alt
 /// walks), the mouse right ([`Look`]; I/J/K/L too); triggers the right and
 /// left mouse buttons (Z the left one too); W and S the triggers instead
-/// while driving ([`Look::driving`], Caps Lock). The letters are where a US
+/// while driving ([`Look::driving`], G). The letters are where a US
 /// keyboard has them ([`pad_key`]): the same keys under the fingers on every
 /// layout (Z/Q/S/D on AZERTY). X and Y stay the pad's buttons of those names
 /// (the scripted keys, `VICTORY_KEYS`, press them so).
@@ -116,14 +116,18 @@ const FALLBACK_BUTTONS: [(u8, u32); 23] = [
 
 /// Alt (left): the left stick half way, a walk.
 const WALK: u8 = 0xA4;
-/// Caps Lock: driving keys on and off ([`Look::driving`]).
-const DRIVING: u8 = 0x14;
+/// G: driving keys on and off ([`Look::driving`]). Not Caps Lock, which
+/// switches the keyboard's language on many desktops: walking stopped with
+/// no word why.
+const DRIVING: u8 = b'G';
+/// F (Y, into or out of a vehicle) turns the driving keys off.
+const LEAVE: u8 = b'F';
 /// Space while driving: the right shoulder (the handbrake) for the X button.
 const SPACE: u8 = 0x20;
 
 /// Where the stand-in pad's letters are on the keyboard: scan code (set 1)
 /// and the letter a US layout prints there.
-const LETTER_POSITIONS: [(u32, u8); 19] = [
+const LETTER_POSITIONS: [(u32, u8); 20] = [
     (0x10, b'Q'),
     (0x11, b'W'),
     (0x12, b'E'),
@@ -135,6 +139,7 @@ const LETTER_POSITIONS: [(u32, u8); 19] = [
     (0x1F, b'S'),
     (0x20, b'D'),
     (0x21, b'F'),
+    (0x22, b'G'),
     (0x23, b'H'),
     (0x24, b'J'),
     (0x25, b'K'),
@@ -311,10 +316,12 @@ struct Look {
     moved: f32,
     pushed: u32,
     polls: u32,
-    /// Caps Lock turned the driving keys on: W and S are the triggers (gas
-    /// and brake), Space the right shoulder (handbrake).
+    /// G turned the driving keys on: W and S are the triggers (gas and
+    /// brake), Space the right shoulder (handbrake). G again, or F (out of
+    /// the vehicle), turns them off.
     driving: bool,
     switch_held: bool,
+    leave_held: bool,
 }
 
 /// Mouse settings, from the environment once: the mouse's counts a second
@@ -351,13 +358,18 @@ impl Look {
     /// The stick for the mouse at `mouse` now, and the switch for `keys`.
     fn next(&mut self, mouse: Option<&MouseState>, keys: &[KeyState], now: Instant) -> Extra {
         let held = keys.iter().any(|k| pad_key(k) == DRIVING);
+        let leave = keys.iter().any(|k| pad_key(k) == LEAVE);
         if held && !self.switch_held {
             self.driving = !self.driving;
-            tracing::info!(on = self.driving, "driving keys (Caps Lock)");
+            tracing::info!(on = self.driving, "driving keys (G)");
+        } else if leave && !self.leave_held && self.driving {
+            self.driving = false;
+            tracing::info!(on = false, "driving keys (F, out of the vehicle)");
         }
         self.switch_held = held;
+        self.leave_held = leave;
         let Some(mouse) = mouse else {
-            *self = Look { driving: self.driving, switch_held: held, ..Look::default() };
+            *self = Look { driving: self.driving, switch_held: held, leave_held: leave, ..Look::default() };
             return Extra { driving: self.driving, ..Extra::default() };
         };
         let position = (mouse.position_x, mouse.position_y);
@@ -2103,7 +2115,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mouse_turns_the_camera_and_caps_lock_drives() {
+    fn the_mouse_turns_the_camera_and_g_drives() {
         let at = |scan_code, virtual_key| KeyState { scan_code, virtual_key, ..Default::default() };
         let mut look = Look::default();
         let start = Instant::now();
@@ -2131,8 +2143,8 @@ mod tests {
         mouse.buttons = 0b11;
         let pad = fallback(&[], look.next(Some(&mouse), &[], start + Duration::from_millis(80)));
         assert_eq!((pad.left_trigger, pad.right_trigger), (1.0, 1.0));
-        // Caps Lock, pressed and let go: W is the gas, Space the handbrake.
-        let caps = at(0x3A, DRIVING);
+        // G, pressed and let go: W is the gas, Space the handbrake.
+        let caps = at(0x22, DRIVING);
         let w = at(0x11, b'W');
         let space = at(0x39, SPACE);
         assert!(look.next(None, &[caps], start).driving);
@@ -2144,6 +2156,11 @@ mod tests {
         let extra = look.next(None, &[w, space], start);
         let pad = fallback(&[w, space], extra);
         assert_eq!((pad.right_trigger, pad.left_y, pad.buttons), (0.0, 1.0, X));
+        // Caps Lock (a language switch) does nothing; F out of the vehicle ends driving.
+        assert!(!look.next(None, &[at(0x3A, 0x14)], start).driving);
+        look.next(None, &[], start);
+        assert!(look.next(None, &[caps], start).driving);
+        assert!(!look.next(None, &[at(0x21, LEAVE)], start).driving);
         // Alt walks.
         let alt = at(0x38, WALK);
         assert_eq!(fallback(&[w, alt], extra).left_y, 0.5);

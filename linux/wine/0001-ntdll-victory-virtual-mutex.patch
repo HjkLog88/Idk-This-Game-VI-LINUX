@@ -151,7 +151,7 @@ index 00000000..ccc516a1
 +#define server_enter_uninterrupted_section( mutex, sigset ) vmstat_enter( (mutex), (sigset), __func__ )
 +#define server_leave_uninterrupted_section( mutex, sigset ) vmstat_leave( (mutex), (sigset) )
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 3a64d0cf..29aab0de 100644
+index 3a64d0cf..5add2b97 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -294,6 +294,7 @@ static const BYTE VIRTUAL_Win32Flags[16] =
@@ -236,7 +236,7 @@ index 3a64d0cf..29aab0de 100644
  NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
  {
      NTSTATUS ret = STATUS_ACCESS_VIOLATION;
-@@ -4925,8 +4965,34 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+@@ -4925,8 +4965,36 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
      void *addr = (void *)rec->ExceptionInformation[1];
      char *page = ROUND_ADDR( addr, host_page_mask );
      BYTE vprot;
@@ -247,13 +247,15 @@ index 3a64d0cf..29aab0de 100644
 +     * says: the protection bytes are read without it (their blocks are never freed). Taken,
 +     * 13-24 thousand faults a second of a layer's own protected pages waited 0.7-1 s a
 +     * second for it behind mappings and protection changes. A protection changed meanwhile
-+     * by another thread is the race it was a moment later. VICTORY_FAULT_LOCKED=1: always
-+     * under the lock; VICTORY_FAULT_AB=<file>: under it while the file is there. */
++     * by another thread is the race it was a moment later. With mappings and unmappings
++     * already without the lock it gave nothing (12.9 fps against 16.5, runs 42, 44-45) and
++     * textures came out wrong in one run of two: off unless VICTORY_FAULT_LOCKED=0;
++     * VICTORY_FAULT_AB=<file>: under it while the file is there. */
 +    if (fault_unlocked < 0)
 +    {
 +        const char *locked = getenv( "VICTORY_FAULT_LOCKED" );
 +        fault_ab = getenv( "VICTORY_FAULT_AB" );
-+        fault_unlocked = !locked || strcmp( locked, "1" );
++        fault_unlocked = locked && !strcmp( locked, "0" );
 +    }
 +    if (fault_ab && !(fault_ab_calls++ & 1023)) fault_unlocked = access( fault_ab, F_OK ) != 0;
 +    if (fault_unlocked && !is_inside_signal_stack( stack ))
@@ -272,7 +274,7 @@ index 3a64d0cf..29aab0de 100644
      vprot = get_host_page_vprot( page );
  
  #ifdef __APPLE__
-@@ -4972,7 +5038,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
+@@ -4972,7 +5040,7 @@ NTSTATUS virtual_handle_fault( EXCEPTION_RECORD *rec, void *stack )
                  ret = STATUS_SUCCESS;
          }
      }
@@ -281,7 +283,7 @@ index 3a64d0cf..29aab0de 100644
      rec->ExceptionCode = ret;
      return ret;
  }
-@@ -6961,6 +7027,33 @@ static NTSTATUS unmap_view_of_section( HANDLE process, PVOID addr, ULONG flags )
+@@ -6961,6 +7029,33 @@ static NTSTATUS unmap_view_of_section( HANDLE process, PVOID addr, ULONG flags )
          }
      }
  
@@ -315,7 +317,7 @@ index 3a64d0cf..29aab0de 100644
      SERVER_START_REQ( unmap_view )
      {
          req->base = wine_server_client_ptr( view->base );
-@@ -7177,6 +7270,32 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
+@@ -7177,6 +7272,40 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
          char *addr = base;
          char *end = addr + size;
  
@@ -325,21 +327,29 @@ index 3a64d0cf..29aab0de 100644
 +         * without virtual_mutex: held, every other thread's protection change, fault, mapping
 +         * and query waited for it, 80-110 ms a frame for a title that asks some 200 times a
 +         * frame over 1.6 GB. A range freed meanwhile is the caller's race, as on Windows.
-+         * VICTORY_WW_LOCKED=1: scanned under the lock, as before. VICTORY_WW_AB=<file>: under
-+         * the lock while that file is there (looked at every 256 calls), for measurements. */
++         * The scans still go one at a time (a lock of their own): two scans resetting ranges
++         * that overlap, side by side, shared out a range's written pages between them page by
++         * page, and a layer that numbers its askings saw a write made before both reported to
++         * the later one alone (a texture left as first uploaded until its next look, runs 35-36).
++         * Even so, textures still came out wrong with it (dark rings round the eyes, run 43) and
++         * not without it (runs 40-42): off unless VICTORY_WW_LOCKED=0. VICTORY_WW_AB=<file>:
++         * under the lock while that file is there (looked at every 256 calls), for measurements. */
 +        static int unlocked = -1;
 +        static const char *ab;
 +        static unsigned int calls;
 +        if (unlocked < 0)
 +        {
-+            unlocked = !getenv( "VICTORY_WW_LOCKED" ) || strcmp( getenv( "VICTORY_WW_LOCKED" ), "1" );
++            unlocked = getenv( "VICTORY_WW_LOCKED" ) && !strcmp( getenv( "VICTORY_WW_LOCKED" ), "0" );
 +            ab = getenv( "VICTORY_WW_AB" );
 +        }
 +        if (ab && !(calls++ & 255)) unlocked = access( ab, F_OK ) != 0;
 +        if (unlocked && use_kernel_writewatch && !(flags & WRITE_WATCH_FLAG_RESET && enable_write_exceptions))
 +        {
++            static pthread_mutex_t scan_mutex = PTHREAD_MUTEX_INITIALIZER;
 +            vmstat_unlock( &virtual_mutex );
++            mutex_lock( &scan_mutex );
 +            kernel_get_write_watches( base, size, addresses, count, flags & WRITE_WATCH_FLAG_RESET );
++            mutex_unlock( &scan_mutex );
 +            *granularity = page_size;
 +            pthread_sigmask( SIG_SETMASK, &sigset, NULL );
 +            return status;

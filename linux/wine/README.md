@@ -6,15 +6,17 @@ The tree lives outside this repository, in `~/VIctory-NVIDIA/VI-WINE`.
 ## Patches
 
 - `0001-ntdll-victory-virtual-mutex.patch`: less held under `virtual_mutex`, the lock every memory
-  call of every thread goes through. Each change has a switch back (`..._LOCKED=1`) and an in-run one
-  (`..._AB=<file>`: as before while the file is there):
-  - `NtGetWriteWatch` with the kernel's write watches (userfaultfd + `PAGEMAP_SCAN`) scans without the
-    lock (`VICTORY_WW_LOCKED`, `VICTORY_WW_AB`).
-  - A fault Wine would not take (no guard page; for a write, no write watch and no write access) is
-    handed to the exception handlers without the lock (`VICTORY_FAULT_LOCKED`, `VICTORY_FAULT_AB`).
-  - A file mapping's and unmapping's request to wineserver goes without the lock; the view stays in
-    the tree meanwhile and is looked for again after (`VICTORY_MAP_LOCKED`, `VICTORY_MAP_AB`; images
-    and system views as before).
+  call of every thread goes through. In-run switch for each: `..._AB=<file>` (under the lock while the
+  file is there).
+  - **On:** a file mapping's and unmapping's request to wineserver goes without the lock; the view stays
+    in the tree meanwhile and is looked for again after (`VICTORY_MAP_LOCKED=1`: as before;
+    `VICTORY_MAP_AB`; images and system views as before). Cutscene ~9 to 13-16 fps.
+  - **Off** (`VICTORY_FAULT_LOCKED=0` turns it on): a fault Wine would not take (no guard page; for a
+    write, no write watch and no write access) goes to the exception handlers without the lock. Nothing
+    gained on top of the above.
+  - **Off** (`VICTORY_WW_LOCKED=0` turns it on): `NtGetWriteWatch` with the kernel's write watches
+    scans without the lock (scans one at a time under a lock of their own). Textures came out wrong
+    with it.
   - `victory_vmstat.h`: `VICTORY_VMSTAT=<file>` appends, every 5 s, per function: calls, ms waited
     for the lock, ms held, longest hold.
   - These are Unix environment variables: set them in the shell before `scripts/linux/play.sh`,

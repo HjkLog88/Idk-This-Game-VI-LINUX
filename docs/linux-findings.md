@@ -659,3 +659,11 @@ frames over 100 ms per 100 s of 3D (one fps line a second, ~165 s of 3D a run).
 - What a steady presentation would do (frames shown on a fixed beat a set delay after the title's tick,
   simulated on the timelines' present times): a 100 ms delay hides every hitch of the window at 118 s, none
   of the 288 ms one at 95 s, after which the title runs at its limit (~70 ms a frame) for a while.
+- Presents held to the beat (`paced_present`, not kept): waiting on the line's thread before the Present
+  until a frame interval after the one before took away the short frames the title catches up with (under
+  40 ms: 31 to 1 per 100 s) but not the long ones (28 to 26 per 100 s), and cost rendered frames (15.5 to
+  15.2 a second, run 150): that thread prepares the next frame's submissions too. Waiting only while
+  nothing else is in the line kept 15.6 and the short frames as well (run 151). The long frames are the
+  title's own: the submitting thread has ~10 ms of each 67 to spare, too little to keep frames in hand.
+- `VICTORY_FRAME_INTERVALS=1`: the fps line's every present interval, in order (`scratchpad/pace.py`,
+  `ivstat.py`); the texture refreshes' timeline spans now say which way each went.

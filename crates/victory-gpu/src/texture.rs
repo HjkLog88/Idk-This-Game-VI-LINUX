@@ -1454,6 +1454,7 @@ impl Staging {
                 return 0;
             }
             last.asked = now;
+            let _why = crate::timeline::span("texture: written, read whole");
             // Read through the copy, which stands unmapped pages: memory of
             // big pools is too slow to ask page by page.
             with_read(size, |read| {
@@ -1477,6 +1478,8 @@ impl Staging {
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
+        // Why it is looked at (the timeline's name for it).
+        let mut why = if exact { "texture: hashed (exact, for a bake)" } else { "texture: hashed (not guarded)" };
         if !alone
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
@@ -1498,7 +1501,17 @@ impl Staging {
                 return 0;
             }
             blind = unwritten;
+            why = if exact {
+                "texture: hashed (exact, for a bake)"
+            } else if !unwritten {
+                "texture: hashed (guard saw a write)"
+            } else if hot {
+                "texture: hashed (hot)"
+            } else {
+                "texture: hashed (its turn)"
+            };
         }
+        let _why = crate::timeline::span(why);
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
             if blind && hot_textures() {
@@ -1550,6 +1563,7 @@ impl Staging {
                 return 0;
             }
             last.partial = Some(frame);
+            let _partly = crate::timeline::span("texture: partly mapped, read whole");
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
             let changed = with_read(size, |read| {
@@ -1579,6 +1593,7 @@ impl Staging {
         // bytes come from the pages, through the copy. `_mapped` is held: no
         // view becomes one of those before the read in place below is done.)
         if through_copy() || !crate::watch::soft_runs(start, size).is_empty() {
+            let _books = crate::timeline::span("texture: in the books, read through the copy");
             return with_title(self.memory, size, |tiled| {
                 let hash = digest(tiled);
                 #[cfg(feature = "diagnostics")]
@@ -1711,6 +1726,7 @@ impl Staging {
 
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
+        let _detile = crate::timeline::span("texture: detiling");
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         // Levels on demand: which levels are the title's is judged here,
         // once, for what the staging buffer holds from now on. The step

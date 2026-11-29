@@ -9690,6 +9690,13 @@ fn frame_times_line(intervals: &mut Vec<f32>) {
     if intervals.is_empty() {
         return;
     }
+    // `VICTORY_FRAME_INTERVALS=1`: each of them too, in order (what a steadier
+    // presentation would make of them is worked out from these).
+    static EACH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *EACH.get_or_init(|| std::env::var_os("VICTORY_FRAME_INTERVALS").is_some_and(|v| v == "1")) {
+        let each: Vec<String> = intervals.iter().map(|t| format!("{t:.1}")).collect();
+        tracing::info!(target: "victory_gpu::frame_times", "frame intervals: {}", each.join(" "));
+    }
     intervals.sort_unstable_by(f32::total_cmp);
     let at = |q: f32| intervals[((intervals.len() - 1) as f32 * q).round() as usize];
     let over = |ms: f32| intervals.iter().filter(|&&t| t > ms).count();

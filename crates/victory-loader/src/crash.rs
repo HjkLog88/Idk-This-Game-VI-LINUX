@@ -483,9 +483,89 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.
-        unsafe { report("first-chance exception", info, false) };
+        unsafe { kept_before(info) };
+        // SAFETY: as above.
+        let text = unsafe { report("first-chance exception", info, false) };
+        // SAFETY: as above.
+        unsafe { kept(info, text) };
     }
     EXCEPTION_CONTINUE_SEARCH
+}
+
+/// First-chance reports also appended to the crash log, per process: the
+/// console's lines are gone when the window is.
+const FIRST_CHANCE_LOGGED: u32 = 16;
+static FIRST_CHANCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+thread_local! {
+    /// This thread's last first-chance report outside ntdll, and how many
+    /// faults in a row ntdll has had at `LOOP_AT`.
+    static LAST_REPORT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LOOP_AT: std::cell::Cell<(usize, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The exception's first line, kept before [`report`] unwinds its stack (an
+/// unwinding that faults ends that report).
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn kept_before(info: *const EXCEPTION_POINTERS) {
+    // SAFETY: forwarded from the caller.
+    let (record, context) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+    let at = record.ExceptionAddress as usize;
+    if !locate(at).starts_with("ntdll.dll") {
+        let line = format!(
+            "VIctory: first-chance exception {:#010x} at {} (address {:#x}), rsp {:#x} rbp {:#x}\n",
+            record.ExceptionCode as u32,
+            locate(at),
+            record.ExceptionInformation[1],
+            context.Rsp,
+            context.Rbp
+        );
+        LAST_REPORT.with_borrow_mut(|last| *last = line);
+    }
+}
+
+/// Keeps a first-chance report (`text`), and ends the process when ntdll
+/// faults at one place again and again: its unwinder, dispatching an
+/// exception, reached a frame it cannot unwind (`rsp` near 0), faulted, and
+/// the dispatch of that fault unwound through the same frame, without end;
+/// the title froze (loading a mission, 2026-11-29). The report of the
+/// exception the thread had first is what says where, and it goes to the
+/// crash log.
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn kept(info: *const EXCEPTION_POINTERS, text: String) {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: forwarded from the caller.
+    let at = unsafe { (*(*info).ExceptionRecord).ExceptionAddress } as usize;
+    if FIRST_CHANCE.fetch_add(1, Relaxed) < FIRST_CHANCE_LOGGED {
+        append_to_log(&text);
+    }
+    if !locate(at).starts_with("ntdll.dll") {
+        LOOP_AT.set((0, 0));
+        LAST_REPORT.with_borrow_mut(|last| *last = text);
+        return;
+    }
+    let (place, times) = LOOP_AT.get();
+    let times = if place == at { times + 1 } else { 1 };
+    LOOP_AT.set((at, times));
+    if times < 3 {
+        return;
+    }
+    let first = LAST_REPORT.with_borrow(|last| if last.is_empty() { "  (none on this thread)\n".to_owned() } else { last.clone() });
+    let text = format!(
+        "VIctory: the dispatch of an exception loops: ntdll faults at {} again and again (its unwinder \
+         reached a frame it cannot unwind); the process ends. This thread's first exception before it:\n{first}{}",
+        locate(at),
+        title_output()
+    );
+    eprint!("{text}");
+    append_to_log(&text);
+    // STATUS_BAD_STACK.
+    // SAFETY: ends this process.
+    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0xC000_0028) };
 }
 
 /// For an unhandled-exception filter: reports the exception that is about
@@ -559,7 +639,7 @@ unsafe fn thrown(p: &[usize]) -> String {
 
 /// # Safety
 /// See [`report_unhandled`].
-unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
+unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) -> String {
     // SAFETY: the system passes valid exception pointers.
     let (record, context) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
     let code = record.ExceptionCode;
@@ -638,6 +718,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             file.display()
         );
     }
+    text
 }
 
 /// Return addresses of the faulting thread's frames, from the faulting
@@ -681,6 +762,15 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
             context.Rip = unsafe { (rsp as *const u64).read() };
             context.Rsp += 8;
         } else {
+            // A function with a frame register: the frame is found from it,
+            // and read there. Not in the stack (the register holds something
+            // else at this point), unwinding would fault inside ntdll.
+            // SAFETY: the entry and its unwind data are in a loaded image.
+            if let Some(frame_rsp) = unsafe { frame_rsp(image, &*entry, context) }
+                && (frame_rsp < low || frame_rsp + 8 > high)
+            {
+                break;
+            }
             let (mut data, mut frame) = (null_mut(), 0);
             // SAFETY: `entry` belongs to `image`; the context is our copy.
             unsafe {
@@ -701,6 +791,44 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
         }
         frames.push(context.Rip);
     }
+}
+
+/// Where the stack pointer of the frame of `entry`'s function is, by its
+/// frame register, if it has one: the register less the frame offset.
+///
+/// # Safety
+/// `entry` is a function table entry of the image at `image`.
+unsafe fn frame_rsp(image: u64, entry: &windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY, context: &CONTEXT) -> Option<usize> {
+    // SAFETY: an entry's unwind data (UNWIND_INFO) lies in its image; the
+    // low bit of the field marks no chained data in this use.
+    let info = unsafe { entry.Anonymous.UnwindInfoAddress };
+    // SAFETY: as above: its second byte is the prologue's length, its
+    // fourth holds the frame register (low four bits) and the offset in 16
+    // bytes (high four).
+    let (prologue, byte) = unsafe { (((image + u64::from(info) + 1) as *const u8).read(), ((image + u64::from(info) + 3) as *const u8).read()) };
+    let (register, offset) = (byte & 0xF, u64::from(byte >> 4) * 16);
+    // (Inside the prologue the register may not be set yet, and is not used.)
+    if register == 0 || context.Rip.wrapping_sub(image + u64::from(entry.BeginAddress)) < u64::from(prologue) {
+        return None;
+    }
+    let value = match register {
+        1 => context.Rcx,
+        2 => context.Rdx,
+        3 => context.Rbx,
+        5 => context.Rbp,
+        6 => context.Rsi,
+        7 => context.Rdi,
+        8 => context.R8,
+        9 => context.R9,
+        10 => context.R10,
+        11 => context.R11,
+        12 => context.R12,
+        13 => context.R13,
+        14 => context.R14,
+        15 => context.R15,
+        _ => return None,
+    };
+    Some(value.wrapping_sub(offset) as usize)
 }
 
 /// `module+rva`, or the bare address.

@@ -294,9 +294,15 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// (run 25, 2026-11-28). It also brings in more textures than 16 ms a pass
 /// uploads: a face stayed on its placeholder through a whole scene; 40 ms did
 /// not leave it, with the cutscene's frame rate as it was (runs 26-28).
+/// The frame's runs of that pass together get as much (`VICTORY_TEXSPK_PASS_MS`,
+/// 8 ms for 47 fps on Windows): at 8 ms and 15 fps 15,000 slots stayed due,
+/// the oldest 120 frames, and clothes, phone screens and faces showed other
+/// textures through whole scenes; at 40 ms some 300, none older than 8
+/// frames, the cutscene at 12 fps against 15 (runs 60-63, 2026-11-29).
 fn wine_settings(set: &mut impl FnMut(&str, &str)) {
     set("VICTORY_SOFT_VIEWS", "1");
     set("VICTORY_TEXTURE_STAGE_MS", "40");
+    set("VICTORY_TEXSPK_PASS_MS", "40");
 }
 
 /// The settings of a start and whether it is the Series S profile: the

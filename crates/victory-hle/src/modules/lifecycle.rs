@@ -162,6 +162,54 @@ struct MouseCapture {
 static MOUSE_CAPTURE: std::sync::LazyLock<Mutex<MouseCapture>> =
     std::sync::LazyLock::new(|| Mutex::new(MouseCapture::default()));
 
+/// The mouse's motion from raw input (`WM_INPUT`) not taken yet, and
+/// whether any came. Raw input is how a PC game reads the mouse: what the
+/// mouse moved, wherever the pointer is. The pointer's position did not
+/// move under Wine with it hidden and held in the window (Xwayland), and
+/// the camera never turned.
+static RAW_MOTION: [std::sync::atomic::AtomicI64; 2] = [const { std::sync::atomic::AtomicI64::new(0) }; 2];
+static RAW_SEEN: AtomicBool = AtomicBool::new(false);
+/// The window raw mouse input is asked for.
+static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Asks for the mouse's raw input at `hwnd` (on its thread).
+fn ask_raw_mouse(hwnd: HWND) {
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RegisterRawInputDevices};
+    if RAW_WINDOW.load(Ordering::Relaxed) == hwnd as usize {
+        return;
+    }
+    // Generic desktop, mouse.
+    let device = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: 0, hwndTarget: hwnd };
+    // SAFETY: one valid device description.
+    let done = unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) } != 0;
+    if done {
+        RAW_WINDOW.store(hwnd as usize, Ordering::Relaxed);
+    }
+    tracing::info!(done, window = format_args!("{:#x}", hwnd as usize), "raw mouse input asked for");
+}
+
+/// A `WM_INPUT`: the mouse's relative motion is added to [`RAW_MOTION`].
+fn raw_input(lparam: LPARAM) {
+    use windows_sys::Win32::UI::Input::{GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE};
+    let mut raw = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    // SAFETY: room for one RAWINPUT, which a mouse's fits in.
+    let got = unsafe { GetRawInputData(lparam as HRAWINPUT, RID_INPUT, (&raw mut raw).cast(), &mut size, size_of::<RAWINPUTHEADER>() as u32) };
+    if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEMOUSE {
+        return;
+    }
+    // SAFETY: a mouse's input, by its header.
+    let mouse = unsafe { raw.data.mouse };
+    if mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0 || (mouse.lLastX == 0 && mouse.lLastY == 0) {
+        return;
+    }
+    RAW_MOTION[0].fetch_add(i64::from(mouse.lLastX), Ordering::Relaxed);
+    RAW_MOTION[1].fetch_add(i64::from(mouse.lLastY), Ordering::Relaxed);
+    if !RAW_SEEN.swap(true, Ordering::Relaxed) {
+        tracing::info!("the mouse is read by its raw input");
+    }
+}
+
 fn capture_mouse(hwnd: HWND, active: bool) {
     if !mouse_capture() { return; }
     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,7 +232,14 @@ fn capture_mouse(hwnd: HWND, active: bool) {
         let center = (origin.x + area.right / 2, origin.y + area.bottom / 2);
         area.left += origin.x; area.right += origin.x;
         area.top += origin.y; area.bottom += origin.y;
-        if wm::ClipCursor(&area) == 0 { return; }
+        ask_raw_mouse(hwnd);
+        // (Raw input needs no pointer held: the camera turns all the same.)
+        if wm::ClipCursor(&area) == 0 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!("the pointer could not be held in the window (ClipCursor)");
+            }
+        }
         if state.window == 0 {
             state.hidden = 1 + (wm::ShowCursor(0) + 1).max(0);
             for _ in 1..state.hidden { wm::ShowCursor(0); }
@@ -201,7 +256,14 @@ pub(super) fn captured_mouse_delta() -> Option<(i64, i64)> {
     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: sampling and warping serialize with capture/focus messages.
     unsafe {
-        if state.window == 0 || wm::GetForegroundWindow() as usize != state.window { return None; }
+        if state.window == 0 || wm::GetForegroundWindow() as usize != state.window {
+            RAW_MOTION.iter().for_each(|m| m.store(0, Ordering::Relaxed));
+            return None;
+        }
+        // Raw input once it came: no pointer to put back.
+        if RAW_SEEN.load(Ordering::Relaxed) {
+            return Some((RAW_MOTION[0].swap(0, Ordering::Relaxed), RAW_MOTION[1].swap(0, Ordering::Relaxed)));
+        }
         let mut point = POINT::default();
         if wm::GetCursorPos(&mut point) == 0 { state.reference = None; return None; }
         let point = (point.x, point.y);
@@ -380,6 +442,9 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     if message == wm::WM_SETFOCUS {
         english_input();
+    }
+    if message == wm::WM_INPUT && mouse_capture() {
+        raw_input(lparam);
     }
     match message {
         wm::WM_KILLFOCUS | wm::WM_NCDESTROY => capture_mouse(hwnd, false),

@@ -70,7 +70,9 @@ Environment variables, read at the start (`scripts/linux/play.sh ... -- --set NA
 | `VICTORY_ONE_PAD` | on | `0`: a real pad is a device of its own, and the keyboard drives a pad only while none is connected |
 | `VICTORY_TITLE_KEYS` | off | `1`: the title also sees the keyboard as a keyboard. It reads one, and with the keys driving the pad too, W now and then did not walk |
 
-The title reads no mouse, only the pad (and a keyboard, which it is not shown). So the mouse turns
+The mouse is read by its raw input, as a PC game reads it (the pointer's position, the way before,
+stood still under Wine with the pointer hidden and held in the window). The log says `the mouse is
+read by its raw input` once it is. The title reads no mouse, only the pad (and a keyboard, which it is not shown). So the mouse turns
 the camera through the stick, at a speed set by how fast the mouse moves. The camera stops when the
 mouse stops, but it does not turn by a fixed angle per inch the way it does in a PC game: the title
 has a top turning speed, and adds its own camera acceleration.

@@ -92,8 +92,8 @@ const FALLBACK_BUTTONS: [(u8, u32); 23] = [
     (0x1B, MENU), // Esc
     (b'V', VIEW),
     (0x0D, A),    // Enter
-    (0xA0, A),    // Shift, left and right
-    (0xA1, A),
+    (0xA0, LEFT_STICK), // Shift, left and right: run (the title's prompt: the left stick's click)
+    (0xA1, LEFT_STICK),
     (0x20, X),    // Space
     (0x08, B),    // Backspace
     (b'R', B),
@@ -108,8 +108,8 @@ const FALLBACK_BUTTONS: [(u8, u32); 23] = [
     (b'Q', LEFT_SHOULDER),
     (0x09, LEFT_SHOULDER), // Tab
     (b'E', RIGHT_SHOULDER),
-    (0xA2, LEFT_STICK), // Ctrl, left and right
-    (0xA3, LEFT_STICK),
+    (0xA2, A), // Ctrl, left and right
+    (0xA3, A),
     (b'C', RIGHT_STICK),
     (b'H', RIGHT_STICK),
 ];

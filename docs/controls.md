@@ -16,13 +16,13 @@ what it does in a game of this kind, and can differ.
 | left mouse button | right trigger | shoot, attack |
 | right mouse button | left trigger | aim |
 | Z | left trigger | aim (without the mouse) |
-| Shift | A | sprint; confirm in menus |
+| Shift | left stick click | run; again to sprint (the game's own prompt) |
 | Space | X | jump |
 | F | Y | enter or leave a vehicle |
 | R | B | reload, melee; back in menus |
 | Q, Tab, mouse back button | left shoulder | weapon wheel |
 | E, mouse forward button | right shoulder | cover |
-| Ctrl | left stick click | crouch |
+| Ctrl | A | whatever the game does with A (shown in its prompts) |
 | C, H, middle mouse button | right stick click | look behind |
 | V | View | camera mode, map |
 | Esc | Menu | pause |

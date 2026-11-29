@@ -581,3 +581,11 @@ the values after; the crash report lists the last 64 writes.
   230,000 / 16.4 GB; cutscene 15.7, yard 21.6 fps (15.3, 20.4 in run 112). Faces, the waitress's shirt, the
   phone and the flashback's people right in runs 113 and 114 (114 under a compile: the heroine's head in the
   prison came late, cutscene at 3 fps).
+
+## Video: 4 minutes from the first 3D frame (run 116)
+
+[`docs/media/linux-gameplay-20261129.mp4`](media/linux-gameplay-20261129.mp4): main at `fa8f665`, launcher defaults
+under Wine (QHD, DLSS Performance, no frame generation), nobody at the controls (Enter every 12 s until 3D). Captured
+with `grim` (`x11grab` sees Vulkan through XWayland as black), ~7.6 captures a second, each frame held for its real
+time; the game ran at cutscene 15.5, yard 22.7 fps meanwhile. The prison cutscene, the diner flashback, then the
+cell (the player standing, so the last 2.5 minutes barely move).

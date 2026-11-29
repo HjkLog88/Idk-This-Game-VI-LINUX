@@ -39,8 +39,9 @@ Wine: если рядом с репозиторием собран `../VI-WINE/p
 
 Что `play.sh` выставляет со стороны Wine: `WINEDEBUG=-all`, ntsync (Wine этой сборки берёт `/dev/ntsync` сам),
 vkd3d-proton из префикса, `VKD3D_CONFIG=dxr` (конфигурация, с которой игра запускалась), общий кеш шейдеров
-NVIDIA на 20 ГБ, `gamemoderun`. Ключи для замеров: `--thin-threads`, `--cpus`, `--vkd3d`, `--vkd3d-debug`,
-`--sync`, `--wayland`, `--mangohud`, `--dry-run` (`play.sh --help`).
+NVIDIA на 20 ГБ. Без `gamemoderun` (только с `--gamemode`): GameMode 1.8 без `gamemode.ini` держит игру на быстрых
+ядрах (0-11 из 16 у i5-14400F) и рывков в ролике при смене плана вдвое больше. Ключи для замеров: `--thin-threads`,
+`--cpus`, `--vkd3d`, `--vkd3d-debug`, `--sync`, `--wayland`, `--mangohud`, `--gamemode`, `--dry-run` (`play.sh --help`).
 
 ## Замеры
 

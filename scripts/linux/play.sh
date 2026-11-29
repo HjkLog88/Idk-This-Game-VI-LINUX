@@ -13,7 +13,7 @@
 #   scripts/linux/play.sh --sync fsync             fsync instead of ntsync
 #   scripts/linux/play.sh --wayland                Wine's Wayland driver instead of XWayland (no DISPLAY)
 #   scripts/linux/play.sh --mangohud               MangoHud overlay
-#   scripts/linux/play.sh --no-gamemode            without gamemoderun
+#   scripts/linux/play.sh --gamemode               under gamemoderun (1.8 holds the game to the fast cores)
 #   scripts/linux/play.sh --build diag --timeline 90+150,3
 #                                                  diagnostics timelines (VICTORY_TIMELINE): 3 frames at 90 s and
 #                                                  at 150 s, into ~/victory-linux-traces (VICTORY_LINUX_TRACES)
@@ -42,7 +42,13 @@ sync=ntsync
 wayland=""
 mangohud=""
 timeline=""
-gamemode=1
+# Not under gamemode unless asked: gamemode 1.8 with no gamemode.ini holds the whole game to the fast
+# cores (pin_cores; CPUs 0-11 of an i5-14400F's 16), again every few seconds whatever the game's threads
+# are set to, and the slow cores stand idle while a cutscene's change of shot has 16 DirectStorage
+# workers unpacking at once beside the title's threads and ours. With every CPU, frames over 100 ms in
+# the prologue at 15 rendered (30 shown with frame generation 2x): 26 and 32 per 100 s against 42-60 in
+# nine runs under gamemode (runs 130-147). Its CPU governor made no difference (run 122).
+gamemode=""
 dry=""
 play=()
 while (($#)); do
@@ -56,7 +62,8 @@ while (($#)); do
         --wayland) wayland=1 ;;
         --mangohud) mangohud=1 ;;
         --timeline) timeline="$2"; shift ;;
-        --no-gamemode) gamemode="" ;;
+        --gamemode) gamemode=1 ;;
+        --no-gamemode) gamemode="" ;; # the default now
         --dry-run) dry=1 ;;
         --) shift; play=("$@"); break ;;
         -h | --help) sed -n '2,25p' "$0"; exit 0 ;;

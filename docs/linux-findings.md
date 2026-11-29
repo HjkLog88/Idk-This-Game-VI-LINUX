@@ -632,3 +632,30 @@ cell (the player standing, so the last 2.5 minutes barely move).
   seconds of 168 with a frame over 100 ms against 44 of 167: within noise. The refreshes that pile up are
   not only those.
 - The user's F1 settings: frame generation 2x, 15 fps (shown 30).
+
+## Runs 133-148: where the hitches at 15 rendered come from
+
+Prologue with frame generation 2x at 15 rendered (30 shown), the F1 settings; `scratchpad/hitch.py` counts
+frames over 100 ms per 100 s of 3D (one fps line a second, ~165 s of 3D a run).
+
+- The hitches are not spread over the run: they come in the cutscene's changes of shot (70-140 s after the
+  start). Standing in the cell afterwards frames are 67-68 ms with one over 90 ms now and then.
+- Timelines of 90 frames there (run 137): the long frames' chains are mostly "streaming: a request" (60-84 ms
+  of a 136-160 ms frame). In the 288 ms frame all 16 DirectStorage workers ran at once for 266 ms (3,091
+  requests in 438 ms), a third of their time waiting for the guards' lock behind the title's write faults
+  (382 a frame at 0.22 ms, 84 ms of the title's threads a frame; "opened locked" 270-390 a frame in the fps
+  lines, "stored" 900-1,800 at ~1 us each).
+- The submitting thread works 57 of each 67 ms (21 ms of it refreshing host copies spread over the wide
+  threads, 11 ms the lists' steps, 5 ms the write watch): the uncapped rate there is ~17-23.
+- No change in hitches (per 100 s, nine runs under gamemode 42-60): `VICTORY_TEXSPK_PASS_MS=20` 49,
+  `VICTORY_DSTORAGE_WORKERS=6` 42, `VICTORY_DSTORAGE_PRIORITY=0` 49, `VICTORY_FAULT_UNLOCKED=1` 48,
+  `VICTORY_COPY_BESIDE=1` 42, `VICTORY_TEXTURE_HOT=0` (run 132), and DirectStorage's writes not taking the
+  guards' lock when nothing under them is guarded (48, 49; not kept).
+- **gamemode's pinning:** gamemode 1.8 with no `gamemode.ini` holds the game to CPUs 0-11 (the i5-14400F's
+  six fast cores) and sets the threads back every few seconds (`taskset -a -p` held 3 s, run 147). Without
+  it (`play.sh --no-gamemode`) the four slow cores take part in the streaming bursts: 26, 32 and 31 per
+  100 s (runs 143, 144, 148), frames per second the same (15.5). **Done:** `play.sh` runs without
+  gamemoderun unless `--gamemode` is given.
+- What a steady presentation would do (frames shown on a fixed beat a set delay after the title's tick,
+  simulated on the timelines' present times): a 100 ms delay hides every hitch of the window at 118 s, none
+  of the 288 ms one at 95 s, after which the title runs at its limit (~70 ms a frame) for a while.

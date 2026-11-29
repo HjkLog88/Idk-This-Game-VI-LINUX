@@ -1784,6 +1784,8 @@ pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
 /// it up to 48 KiB, else of 16 KiB at its start, its middle and its end
 /// (a texture streams in whole mips; the small ones lie first). Read
 /// through the kernel, so pages not there count as zeros.
+/// `VICTORY_PRINT_FULL=1`: of all of it, to see whether a texture left as
+/// first uploaded changed outside the three pieces (runs 43-47).
 pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
     const WINDOW: usize = 16 << 10;
     thread_local! {
@@ -1801,6 +1803,10 @@ pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
         };
         if len <= 3 * WINDOW {
             take(0, len);
+        } else if crate::asked_for!("VICTORY_PRINT_FULL") {
+            for from in (0..len).step_by(WINDOW) {
+                take(from, WINDOW.min(len - from));
+            }
         } else {
             take(0, WINDOW);
             take((len / 2) & !0xfff, WINDOW);

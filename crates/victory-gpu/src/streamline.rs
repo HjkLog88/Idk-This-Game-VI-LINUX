@@ -304,6 +304,27 @@ fn calls() -> std::sync::MutexGuard<'static, Calls> {
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static FORWARDED: AtomicU64 = AtomicU64::new(0);
+/// Whether frame generation shows frames now ([`framegen_showing`]), and the
+/// presents since the last one it showed frames on.
+static FG_SHOWING: AtomicBool = AtomicBool::new(false);
+static FG_MISSED: AtomicU32 = AtomicU32::new(0);
+
+/// Whether frame generation is showing frames now: it did on a present, and
+/// not three presents in a row have gone without it since (a frame of a
+/// scene without an upscaling does not count; a menu or a video does).
+pub(crate) fn framegen_showing() -> bool {
+    FG_SHOWING.load(Relaxed)
+}
+
+fn framegen_counted(on: bool) {
+    if on {
+        FG_MISSED.store(0, Relaxed);
+        FG_SHOWING.store(true, Relaxed);
+    } else if FG_MISSED.fetch_add(1, Relaxed) + 1 >= 3 {
+        FG_SHOWING.store(false, Relaxed);
+    }
+}
+
 static FG_ON: AtomicU64 = AtomicU64::new(0);
 static FG_OFF: AtomicU64 = AtomicU64::new(0);
 static FG_SHOWN: AtomicU64 = AtomicU64::new(0);
@@ -1884,6 +1905,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
             }
         }
     }
+    framegen_counted(calls.framegen_on && on);
     if calls.framegen_on {
         FG_ON.fetch_add(1, Relaxed);
         // What it takes of the card's memory: before its first present and

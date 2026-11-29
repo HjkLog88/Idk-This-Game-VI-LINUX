@@ -305,7 +305,15 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// submitting thread had 38 ms of work a frame instead of 45-49, the card
 /// stood idle 11-13 ms instead of 18, and the yard ran at 22-23 fps against
 /// 20 on an RTX 5070 Ti (runs 82-84, 2026-11-29).
+/// The console's ray-tracing node tests all miss (`VICTORY_RAY_TESTS=0`):
+/// the host has no instruction for them and each is our own code, run
+/// thousands of times a pixel by the title's ray-traced shadows. Asked for
+/// (`--set VICTORY_RAY_TESTS=1` traces them again); with the frame waiting
+/// for the submitting thread the frame rate was as before (cutscene 18.4,
+/// yard 21.5 rendered a second uncapped, against 17.3 and 21.7; runs 156
+/// and 129, 2026-11-29).
 fn wine_settings(set: &mut impl FnMut(&str, &str)) {
+    set("VICTORY_RAY_TESTS", "0");
     set("VICTORY_SOFT_VIEWS", "1");
     set("VICTORY_TEXTURE_STAGE_MS", "40");
     set("VICTORY_TEXSPK_PASS_MS", "40");
@@ -402,6 +410,14 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("VICTORY_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
+    // With frame generation the frames per second asked for are those shown: while it shows
+    // frames the title renders that many over the frames shown for each one rendered (30 with
+    // 2x: 15), no fewer than 15 (the title's longest step of game time is 1/15 s). Logos, menus
+    // and videos have no frame generation and keep the rate asked for.
+    if let Some(x) = framegen_x.filter(|&x| x >= 2 && fps < 1000) {
+        let us = (1_000_000.0 * f64::from(x) / f64::from(fps)).round().min(66_667.0);
+        set("VICTORY_FRAMEGEN_INTERVAL_US", &us.to_string());
+    }
     for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("VICTORY_MENU_")) {
         if v.is_empty() {
             s.remove(k);

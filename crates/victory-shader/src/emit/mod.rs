@@ -267,6 +267,19 @@ pub fn group_sync() -> u8 {
     })
 }
 
+/// Whether the console's ray-tracing node tests test anything
+/// (`VICTORY_RAY_TESTS=0`: every one is a miss, an empty box node or a
+/// triangle not hit, so that a traversal ends at its first node). The host
+/// has no instruction for them: each is a few dozen loads and float
+/// operations of ours (`intersect.rs`), and the title's shadow passes test
+/// thousands of nodes a pixel. A miss writes "not in shadow"; a pass left
+/// out writes nothing, and interiors and hair go dark. Part of the
+/// translation: the shader cache keys on it.
+pub fn ray_tests() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RAY_TESTS").is_none_or(|v| v != "0"))
+}
+
 /// Whether buffer atomics of the ray-tracing structure builder stand between
 /// two fences (`VICTORY_BVH_FENCES=0`: they do not). Part of the
 /// translation: the shader cache keys on it.

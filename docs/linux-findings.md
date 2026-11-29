@@ -667,3 +667,19 @@ frames over 100 ms per 100 s of 3D (one fps line a second, ~165 s of 3D a run).
   title's own: the submitting thread has ~10 ms of each 67 to spare, too little to keep frames in hand.
 - `VICTORY_FRAME_INTERVALS=1`: the fps line's every present interval, in order (`scratchpad/pace.py`,
   `ivstat.py`); the texture refreshes' timeline spans now say which way each went.
+
+## Runs 152-160: 30 shown with frame generation 2x, everywhere
+
+- The F1 menu's frames per second capped the title's frames, so 15 for 30 shown with 2x left the logos,
+  menus and videos (no upscaling there, so no frame generation) at 15 shown, which the user found broke
+  them (and sound). The title's own rate set to 15 (`VICTORY_FRAME_INTERVAL_MS=66.667`) stopped in the boot
+  screens (Breakpad, run 158).
+- **Done:** with frame generation the menu's number is the frames shown. Our frame clock runs at the
+  title's own rate (30) and, while frame generation shows frames (on for a present, off after three
+  without), at the frames shown for each rendered over it (`VICTORY_FRAMEGEN_INTERVAL_US`, 66,667 for 30
+  with 2x, never longer: the title steps game time 1/15 s at most). MangoHud (run 160): 29-30 shown in
+  every 10 s from the logos on, median 33.3 ms; in the cell 78% of shown frames within 30-35 ms. What is
+  left are the cutscene's changes of shot: 17 shown frames over 100 ms per 100 s.
+- `VICTORY_RAY_TESTS=0` (off unless asked): every ray-tracing node test a miss. The rendered rate uncapped
+  stayed as it was (cutscene 18.4 / yard 21.5 against 17.3 / 21.7, runs 156 and 129): the frame waits for
+  the submitting thread. The shadows that look ray-traced stayed too, so they are not the node tests'.

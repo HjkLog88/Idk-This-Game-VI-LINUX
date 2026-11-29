@@ -55,7 +55,11 @@ fn parse_ms(spec: &str) -> Option<Duration> {
 
 struct Clock {
     start: Instant,
+    /// The interval ticks go at now: [`Clock::asked`], or
+    /// [`framegen_interval`] while frame generation shows frames.
     interval: Duration,
+    /// The interval set (the title's, or ours in its place).
+    asked: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
 }
@@ -86,6 +90,22 @@ fn interval_override() -> Option<Duration> {
     })
 }
 
+/// `VICTORY_FRAMEGEN_INTERVAL_US=<n>`: while frame generation shows frames,
+/// frames begin every `n` microseconds instead (the launcher sets the frames
+/// shown a second times the frames shown for each one rendered: 66,667 for
+/// 30 shown with 2x). Logos, menus and videos have no upscaling, so no frame
+/// generation, and keep the interval set: rendered at the 15 of a 30 shown
+/// with 2x they were shown at 15 (with the title's own rate set to 15 for
+/// them, `VICTORY_FRAME_INTERVAL_MS`, it stopped in the boot screens, run
+/// 158). Values outside 1,000..=1,000,000 are ignored.
+fn framegen_interval() -> Option<Duration> {
+    static INTERVAL: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *INTERVAL.get_or_init(|| {
+        let us = std::env::var("VICTORY_FRAMEGEN_INTERVAL_US").ok()?.trim().parse::<u64>().ok()?;
+        (1_000..=1_000_000).contains(&us).then(|| Duration::from_micros(us))
+    })
+}
+
 /// Device method: a frame every `length` microseconds. The period is how
 /// many intervals a frame may take to reach the display (pipeline depth),
 /// not part of the rate.
@@ -113,6 +133,7 @@ pub(crate) extern "system" fn set_interval(
     *clock() = Some(Clock {
         start: Instant::now(),
         interval,
+        asked: interval,
         first,
     });
     S_OK
@@ -153,11 +174,27 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// let the next one end on the same tick), and how long until it.
 fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
-    let c = clock.get_or_insert_with(|| Clock {
-        start: Instant::now(),
-        interval: asked().or_else(interval_override).unwrap_or(SIXTIETH),
-        first: 0,
+    let c = clock.get_or_insert_with(|| {
+        let interval = asked().or_else(interval_override).unwrap_or(SIXTIETH);
+        Clock {
+            start: Instant::now(),
+            interval,
+            asked: interval,
+            first: 0,
+        }
     });
+    // While frame generation shows frames, its interval; else the one set.
+    // A change starts from now, after the last tick handed out (as a new
+    // interval the title sets does).
+    let wanted = framegen_interval()
+        .filter(|_| crate::streamline::framegen_showing() && !c.asked.is_zero())
+        .unwrap_or(c.asked);
+    if wanted != c.interval {
+        c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+        c.start = Instant::now();
+        c.interval = wanted;
+        tracing::info!(interval = ?wanted, framegen = wanted != c.asked, "frame interval (VICTORY_FRAMEGEN_INTERVAL_US)");
+    }
     if c.interval.is_zero() {
         // No wait: every wait ends at once, on a tick of its own.
         let tick = last(kind).load(Ordering::Relaxed) + 1;

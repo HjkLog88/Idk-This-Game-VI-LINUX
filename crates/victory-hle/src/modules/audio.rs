@@ -26,8 +26,6 @@ use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
-#[cfg(windows)]
-pub mod buffer;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod capture;
 
@@ -371,40 +369,6 @@ impl Xma {
 /// Written only when the context arrays are allocated or released.
 static XMA: RwLock<Xma> = RwLock::new(Xma::EMPTY);
 
-/// How often the title took blocks of its voices' rings, and how often it
-/// took every one ready while the input went on: the decoder was behind it.
-/// Logged every 10 s that it was.
-struct Rings {
-    takes: std::sync::atomic::AtomicU32,
-    drained: std::sync::atomic::AtomicU32,
-    since: Mutex<Option<Instant>>,
-}
-
-static RINGS: Rings = Rings {
-    takes: std::sync::atomic::AtomicU32::new(0),
-    drained: std::sync::atomic::AtomicU32::new(0),
-    since: Mutex::new(None),
-};
-
-impl Rings {
-    fn note(&self, drained: bool) {
-        use std::sync::atomic::Ordering::Relaxed;
-        let takes = self.takes.fetch_add(1, Relaxed) + 1;
-        let drained = self.drained.fetch_add(u32::from(drained), Relaxed) + u32::from(drained);
-        let mut since = lock(&self.since);
-        let start = *since.get_or_insert_with(Instant::now);
-        if start.elapsed().as_secs() < 10 {
-            return;
-        }
-        *since = Some(Instant::now());
-        self.takes.store(0, Relaxed);
-        self.drained.store(0, Relaxed);
-        if drained > 0 {
-            tracing::info!(takes, drained, "XMA rings, last 10 s: the title took every block ready (its mixer may have wanted more: a gap)");
-        }
-    }
-}
-
 fn xma() -> RwLockReadGuard<'static, Xma> {
     XMA.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -512,16 +476,6 @@ impl Xma {
         // The decoder writes the same words.
         let mut slot = lock(&self.voices[index as usize]);
         let size = context.field(0, 22, 5).max(1);
-        // What was ready before the take: none left after it, with the
-        // input still going, and the title's mixer may have wanted more
-        // than there was (heard as a gap).
-        let (write, before) = (context.field(0, 27, 5) % size, context.field(9, 0, 5) % size);
-        let ready = match (write + size - before) % size {
-            0 if context.field(1, 31, 1) == 0 => size,
-            n => n,
-        };
-        let drained = blocks > 0 && blocks.min(size) >= ready && slot.as_ref().is_some_and(|v| !v.ended);
-        RINGS.note(drained);
         // The count is the title's: reduced first, so the sum stays small.
         let read = (context.field(9, 0, 5) + blocks % size) % size;
         context.set_field(9, 0, 5, read);
@@ -737,14 +691,6 @@ fn wake_decoder() {
             std::thread::Builder::new()
                 .name("victory XMA decoder".into())
                 .spawn(|| {
-                    // Ahead of the title's busy threads, as its mixer is: a
-                    // pass late is a ring the mixer finds short.
-                    #[cfg(windows)]
-                    {
-                        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
-                        // SAFETY: a plain call on our own thread.
-                        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
-                    }
                     loop {
                         xma().pump();
                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.

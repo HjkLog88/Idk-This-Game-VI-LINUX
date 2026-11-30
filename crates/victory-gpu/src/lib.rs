@@ -74,8 +74,6 @@ pub mod queue;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod replay;
 #[cfg(windows)]
-mod recorder;
-#[cfg(windows)]
 mod residency;
 pub mod resource;
 pub mod save_share;

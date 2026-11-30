@@ -363,8 +363,6 @@ pub fn run(
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
-    // Before the title makes its audio client.
-    victory_hle::modules::audio::buffer::widen();
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

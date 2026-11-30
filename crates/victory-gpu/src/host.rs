@@ -81,11 +81,6 @@ static RETIRED: Mutex<std::collections::VecDeque<(u64, Retired)>> = Mutex::new(s
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The last host submission known to have finished.
-pub(crate) fn finished() -> u64 {
-    FINISHED.load(Ordering::Acquire)
-}
-
 /// A retired object, dropped on whatever thread finishes the submission.
 #[allow(dead_code)]
 enum Retired {
@@ -10424,8 +10419,6 @@ impl Host {
                 list.ResourceBarrier(&pre);
                 list.CopyResource(&back, texture);
             }
-            // The frame for the recording, as the title rendered it.
-            let recorded = if composed { None } else { crate::recorder::copy(&self.device, list, texture) };
             #[cfg(feature = "diagnostics")]
             let capture = crate::capture::wanted(frame)
                 .then(|| {
@@ -10505,7 +10498,6 @@ impl Host {
                     0
                 }
             };
-            crate::recorder::recorded(recorded, flown);
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);

@@ -57,7 +57,10 @@ if [[ -n "$install" ]]; then
     [[ -f "$game/game_scarlett_master.exe" ]] || { echo "no game_scarlett_master.exe in $game" >&2; exit 1; }
     name=victory-linux
     [[ "$build" != release ]] && name="victory-linux-$build"
-    cp -f "$out/victory.exe" "$game/$name.exe"
-    cp -f "$out/victory.pdb" "$game/$name.pdb"
+    # Beside it, then over it: a game still running keeps the file it started from (written in place,
+    # its mapped image would change under it).
+    for ext in exe pdb; do
+        cp -f "$out/victory.$ext" "$game/.$name.$ext.new" && mv -f "$game/.$name.$ext.new" "$game/$name.$ext"
+    done
     echo "installed: $game/$name.exe"
 fi

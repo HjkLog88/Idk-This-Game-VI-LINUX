@@ -26,6 +26,8 @@ use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
+#[cfg(windows)]
+pub mod buffer;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod capture;
 

@@ -17,6 +17,9 @@
 #   scripts/linux/play.sh --build diag --timeline 90+150,3
 #                                                  diagnostics timelines (VICTORY_TIMELINE): 3 frames at 90 s and
 #                                                  at 150 s, into ~/victory-linux-traces (VICTORY_LINUX_TRACES)
+#   scripts/linux/play.sh --record                 record the game from its first frame, with its sound, into
+#                                                  ~/Videos/victory (scripts/linux/record.py; NVENC)
+#   scripts/linux/play.sh --record-audio all       the whole desktop's sound in the recording (default: the game's)
 #   scripts/linux/play.sh --dry-run                show what would run
 #   scripts/linux/play.sh -- --dlss off --set VICTORY_LEAVE_OUT=
 #
@@ -50,6 +53,8 @@ timeline=""
 # nine runs under gamemode (runs 130-147). Its CPU governor made no difference (run 122).
 gamemode=""
 dry=""
+record=""
+record_audio=game
 play=()
 while (($#)); do
     case "$1" in
@@ -66,7 +71,9 @@ while (($#)); do
         --no-gamemode) gamemode="" ;; # the default now
         --dry-run) dry=1 ;;
         --) shift; play=("$@"); break ;;
-        -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
+        --record) record=1 ;;
+        --record-audio) record=1; record_audio="$2"; shift ;;
+        -h | --help) sed -n '2,28p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (arguments for victory play go after --)" >&2; exit 2 ;;
     esac
     shift
@@ -87,6 +94,9 @@ env=(
     # title (the layer compiles its own small HLSL programs with it).
     WINEDLLOVERRIDES="d3d12,d3d12core,dxgi,d3d11,d3d10core,d3d9,nvapi64,nvofapi64,d3dcompiler_47=n;steam.exe=b"
     PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1
+    # Wine's PulseAudio driver (PipeWire's pulse server here) with 60 ms of buffer, not its default: the
+    # title's mixer, one thread among dozens busy at 30 fps, now and then wrote late, and the sound tore.
+    PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-60}"
     VKD3D_CONFIG="$vkd3d" VKD3D_DEBUG="$vkd3d_debug" VKD3D_SHADER_DEBUG="$vkd3d_debug"
     # One NVIDIA shader cache, big enough to keep every pipeline of the title.
     __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$data/nvcache"
@@ -104,6 +114,8 @@ esac
 # vkd3d-proton's DXIL to SPIR-V recursed without end on every loop with several back edges (the title's shadow
 # tracers: no pipeline, dark interiors and hair): one latch per loop in the DXIL the layer emits.
 play=(--set VICTORY_PIPELINE_SLOW=0 --set VICTORY_SINGLE_LATCH=1 "${play[@]}")
+record_port=47520
+[[ -n "$record" ]] && play+=(--set "VICTORY_RECORD=127.0.0.1:$record_port")
 [[ -n "$thin" ]] && play+=(--set "VICTORY_THIN_THREADS=$thin")
 if [[ -n "$timeline" ]]; then
     [[ "$build" == diag ]] || { echo "--timeline needs --build diag" >&2; exit 2; }
@@ -153,4 +165,9 @@ fi
 mkdir -p "$data/nvcache"
 cd "$game"
 echo "logs: $prefix/drive_c/users/steamuser/AppData/Local/victory/logs (scripts/linux/logstat.py sums them up)"
+if [[ -n "$record" ]]; then
+    # The listener outlives this script's exec into Wine, and ends a little after the game.
+    python3 -I "$(dirname "$(readlink -f "$0")")/record.py" --port "$record_port" --audio "$record_audio" &
+    sleep 1
+fi
 exec env "${env[@]}" "${command[@]}"

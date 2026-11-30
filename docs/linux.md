@@ -45,6 +45,11 @@ vkd3d-proton из префикса, `VKD3D_CONFIG=dxr` (конфигурация
 NVIDIA на 20 ГБ. Без `gamemoderun` (только с `--gamemode`): GameMode 1.8 без `gamemode.ini` держит игру на быстрых
 ядрах (0-11 из 16 у i5-14400F) и рывков в ролике при смене плана вдвое больше. Ключи для замеров: `--thin-threads`,
 `--cpus`, `--vkd3d`, `--vkd3d-debug`, `--sync`, `--wayland`, `--mangohud`, `--gamemode`, `--dry-run` (`play.sh --help`).
+Звук: `PULSE_LATENCY_MSEC=60` (буфер PulseAudio у Wine; меньший рвался при занятом процессоре).
+
+Запись: `play.sh --record` (`--record-audio game|all|none`): слой (`VICTORY_RECORD`, `crates/victory-gpu/src/recorder.rs`)
+шлёт кадры, как их отрисовала игра, 30 в секунду по localhost в `scripts/linux/record.py`, тот кодирует их NVENC
+вместе со звуком игры в `~/Videos/victory/*.mkv`. Подробнее — [README](../README.md#запись).
 
 ## Замеры
 

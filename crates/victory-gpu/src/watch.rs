@@ -136,6 +136,13 @@ struct Journal {
     kept: bool,
 }
 
+impl Journal {
+    /// Whether one range asked ahead holds pages `first..last`.
+    fn ahead_contains(&self, first: usize, last: usize) -> bool {
+        self.ahead.iter().any(|&(a, b)| a <= first && last <= b)
+    }
+}
+
 /// Read by many threads at once (a submission's refreshes run on several),
 /// written only to note an answer: the kernel is asked, and view memory
 /// guarded, with the range held in [`ASKING`] and not under this lock. Under
@@ -284,10 +291,10 @@ impl Askings {
     /// `ranges`: page ranges in order, none touching another ([`merged`]).
     fn hold(ranges: Vec<(usize, usize)>) -> Askings {
         let mut held = ASKING.0.lock().unwrap_or_else(|e| e.into_inner());
-        if held.iter().any(|&(a, b)| overlaps(&ranges, a, b)) {
+        if held.iter().any(|&(a, b)| overlaps_any(&ranges, a, b)) {
             held = waited(0, || {
                 let mut held = held;
-                while held.iter().any(|&(a, b)| overlaps(&ranges, a, b)) {
+                while held.iter().any(|&(a, b)| overlaps_any(&ranges, a, b)) {
                     held = ASKING.1.wait(held).unwrap_or_else(|e| e.into_inner());
                 }
                 held
@@ -319,7 +326,7 @@ impl Drop for Askings {
 
 /// Whether `[a, b)` overlaps one of `ranges` (in order, none touching
 /// another).
-fn overlaps(ranges: &[(usize, usize)], a: usize, b: usize) -> bool {
+fn overlaps_any(ranges: &[(usize, usize)], a: usize, b: usize) -> bool {
     // The first that ends after `a`: it overlaps if it begins before `b`.
     let i = ranges.partition_point(|&(_, end)| end <= a);
     ranges.get(i).is_some_and(|&(start, _)| start < b)
@@ -5847,7 +5854,7 @@ mod many_askers_tests {
 
 #[cfg(test)]
 mod ask_holds {
-    use super::{Askings, merged, overlaps};
+    use super::{Askings, merged, overlaps_any};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
 
@@ -5856,14 +5863,14 @@ mod ask_holds {
         assert_eq!(merged(vec![(9, 12), (1, 3), (3, 5), (4, 4), (11, 20), (30, 31)]), [(1, 5), (9, 20), (30, 31)]);
         assert!(merged(vec![(5, 5)]).is_empty());
         let held = [(1, 5), (9, 20), (30, 31)];
-        assert!(overlaps(&held, 0, 2));
-        assert!(overlaps(&held, 4, 9));
-        assert!(!overlaps(&held, 5, 9), "touching is not overlapping");
-        assert!(!overlaps(&held, 20, 30));
-        assert!(overlaps(&held, 19, 21));
-        assert!(overlaps(&held, 0, usize::MAX));
-        assert!(!overlaps(&held, 31, usize::MAX));
-        assert!(!overlaps(&[], 0, usize::MAX));
+        assert!(overlaps_any(&held, 0, 2));
+        assert!(overlaps_any(&held, 4, 9));
+        assert!(!overlaps_any(&held, 5, 9), "touching is not overlapping");
+        assert!(!overlaps_any(&held, 20, 30));
+        assert!(overlaps_any(&held, 19, 21));
+        assert!(overlaps_any(&held, 0, usize::MAX));
+        assert!(!overlaps_any(&held, 31, usize::MAX));
+        assert!(!overlaps_any(&[], 0, usize::MAX));
     }
 
     /// Pages held by one asking hold up an asking of any of them, and of no

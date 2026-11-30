@@ -316,7 +316,15 @@ fn parse_menu(text: &str) -> Vec<(String, String)> {
 /// the slow first run it works around was the RTX 5070's on Windows, and the
 /// restart left the launch script (`scripts/linux/play.sh`) and its console
 /// behind. Asked for (2026-11-29).
+/// The submitting thread's work split as foxhound v0.8.2's launcher sets it
+/// (`VICTORY_SUBMIT_SPLIT=1`: the next submission prepared while one is sent,
+/// `VICTORY_ASK_FIRST=1`, `VICTORY_OFF_LINE=1`): that thread sets the frame
+/// here, 40-77 ms of a 66-100 ms frame with the card about half idle
+/// (2026-11-30).
 fn wine_settings(set: &mut impl FnMut(&str, &str)) {
+    set("VICTORY_SUBMIT_SPLIT", "1");
+    set("VICTORY_ASK_FIRST", "1");
+    set("VICTORY_OFF_LINE", "1");
     set("VICTORY_WARMUP_RESTART", "0");
     set("VICTORY_RAY_TESTS", "0");
     set("VICTORY_SOFT_VIEWS", "1");

@@ -26,6 +26,7 @@
 # Paths: VICTORY_LINUX_GAME (default ~/mnt/Game), VICTORY_PREFIX (default ~/.local/share/victory-proton/pfx,
 # the prefix the earlier runs used: its caches, saves and logs are kept), VICTORY_PROTON (default ../VI-WINE/proton when built, else GE-Proton11-14).
 set -euo pipefail
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 game="${VICTORY_LINUX_GAME:-$HOME/mnt/Game}"
 prefix="${VICTORY_PREFIX:-$HOME/.local/share/victory-proton/pfx}"
@@ -167,7 +168,7 @@ cd "$game"
 echo "logs: $prefix/drive_c/users/steamuser/AppData/Local/victory/logs (scripts/linux/logstat.py sums them up)"
 if [[ -n "$record" ]]; then
     # The listener outlives this script's exec into Wine, and ends a little after the game.
-    python3 -I "$(dirname "$(readlink -f "$0")")/record.py" --port "$record_port" --audio "$record_audio" &
+    python3 -I "$here/record.py" --port "$record_port" --audio "$record_audio" &
     sleep 1
 fi
 exec env "${env[@]}" "${command[@]}"

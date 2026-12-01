@@ -110,8 +110,8 @@ Linux-порт [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA
 
 - **F1** brings up the settings menu (arrow keys pick and change, Enter does
   it): DLSS, frame generation, frame rate cap and more.
-- **F3** shows the stats panel (frame rate, frame generation, draws, GPU and
-  memory numbers).
+- **F3** shows the stats panel (frame rate, frame generation, 1% low, frame
+  pacing with a frame time graph, draws, GPU and memory numbers).
 
 **Building it yourself instead**
 
@@ -219,8 +219,11 @@ speed, in the picture and in simply being able to play it:
   switches, saved to `victory-settings.txt` and applied at the next start
   ("SAVE AND RESTART NOW" does that for you; lines marked LIVE change at once).
 - **The F3 stats panel**, in every build: frame rate and frame time, frames
-  shown with frame generation, draws, how busy the GPU and the submitting
-  thread are, copies, RAM and VRAM. The menu switches it too.
+  shown with frame generation, the last frames' pace (99th percentile and 1%
+  low, jitter between frames, hitches) and a graph of their times against the
+  frame time asked for (green on time, yellow late, red a hitch), draws, how
+  busy the GPU and the submitting thread are, copies, RAM and VRAM. The menu
+  switches it too.
 - **Open water without dark blocks.** Two of the title's water light programs
   run on 32-lane cards only in a form that left whole tiles of the sea dark
   (around boats, along shores, under bridges) and cost about 15 ms of the

@@ -59,6 +59,7 @@ pub(super) const fn glyph(c: u8) -> [u8; 7] {
         b',' => [0, 0, 0, 0, 0b01100, 0b00100, 0b01000],
         b'!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
         b'?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
+        b'%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
         b' ' => [0; 7],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
     }
@@ -76,4 +77,33 @@ pub(super) fn colours(format: DXGI_FORMAT) -> Option<[&'static [u8]; 2]> {
         ],
         _ => return None,
     })
+}
+
+/// The bytes of an opaque pixel of `rgb` (0 to 255 each) in a swap chain's
+/// format, as [`colours`] knows them.
+pub(super) fn colour(format: DXGI_FORMAT, rgb: [u8; 3]) -> Option<Vec<u8>> {
+    let [r, g, b] = rgb;
+    Some(match format {
+        DXGI_FORMAT_R8G8B8A8_UNORM => vec![r, g, b, 0xFF],
+        DXGI_FORMAT_B8G8R8A8_UNORM => vec![b, g, r, 0xFF],
+        DXGI_FORMAT_R10G10B10A2_UNORM => {
+            let ten = |c: u8| u32::from(c) * 1023 / 255;
+            (ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes().to_vec()
+        }
+        DXGI_FORMAT_R16G16B16A16_FLOAT => [r, g, b, 0xFF].iter().flat_map(|&c| half(f32::from(c) / 255.0).to_le_bytes()).collect(),
+        _ => return None,
+    })
+}
+
+/// A half float's bits for `v` in 0 to 1.
+fn half(v: f32) -> u16 {
+    if v <= 0.0 {
+        return 0;
+    }
+    let bits = v.min(1.0).to_bits();
+    let exponent = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
+    if exponent <= 0 {
+        return 0;
+    }
+    ((exponent as u16) << 10) | ((bits >> 13) & 0x3FF) as u16
 }

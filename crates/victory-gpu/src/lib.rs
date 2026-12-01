@@ -33,6 +33,11 @@ pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
+/// Draws the title has made since the start (read by the input module).
+#[cfg(windows)]
+pub fn draws_so_far() -> u64 {
+    draw::drawn()
+}
 pub mod dxgi;
 #[cfg(windows)]
 mod external;

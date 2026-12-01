@@ -225,6 +225,51 @@ fn apply_mouse_sample(
     *mouse
 }
 
+/// A pressed for the title from the start until it draws a scene: the
+/// account prompt ("PLAYER (A)") wants it before the save loads, and a run
+/// nobody sits at has no one to press it. Pressed 150 ms of every second;
+/// given up for good once the title draws a scene (10,000 draws a second:
+/// the logos, prompt and loading screens draw 6-30 a frame, the world
+/// thousands), once anything is pressed on the host, or after 5 minutes.
+/// `VICTORY_AUTO_A=0`: never pressed.
+#[derive(Default)]
+struct AutoA {
+    started: Option<Instant>,
+    /// When the draws were last counted, and how many there were.
+    seen: Option<(Instant, u64)>,
+    done: bool,
+}
+
+impl AutoA {
+    const SCENE_DRAWS_PER_SECOND: u64 = 10_000;
+    const MOST: Duration = Duration::from_secs(300);
+
+    /// Whether A is down at `now`, the title having drawn `drawn` so far.
+    fn press(&mut self, now: Instant, drawn: u64, touched: bool) -> bool {
+        if self.done {
+            return false;
+        }
+        let started = *self.started.get_or_insert(now);
+        let mut scene = false;
+        match self.seen {
+            Some((at, then)) if now - at >= Duration::from_secs(1) => {
+                let per_second = drawn.saturating_sub(then) * 1000 / (now - at).as_millis().max(1) as u64;
+                scene = per_second >= Self::SCENE_DRAWS_PER_SECOND;
+                self.seen = Some((now, drawn));
+            }
+            Some(_) => {}
+            None => self.seen = Some((now, drawn)),
+        }
+        if scene || touched || now - started >= Self::MOST {
+            self.done = true;
+            let why = if scene { "the title draws a scene" } else if touched { "something was pressed" } else { "5 minutes" };
+            tracing::info!(why, "A no longer pressed for the title (VICTORY_AUTO_A=0: never)");
+            return false;
+        }
+        (now - started).as_millis() % 1000 < 150
+    }
+}
+
 /// Host input, or a fake in tests.
 trait Source: Send {
     fn mouse(&mut self) -> Option<MouseState> { None }
@@ -234,6 +279,11 @@ trait Source: Send {
     fn keys(&mut self) -> Vec<KeyState>;
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    /// Buttons pressed for nobody at the pad ([`AutoA`]); `touched`: the
+    /// host's pads or keys have something down this poll.
+    fn auto_buttons(&mut self, _touched: bool) -> u32 {
+        0
+    }
 }
 
 /// What the mouse adds to the stand-in pad, and whether the driving keys
@@ -722,12 +772,15 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
-        let (pads, keys, mouse) = {
+        let (pads, keys, mouse, auto) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            (pads, source.keys(), source.mouse())
+            let (keys, mouse) = (source.keys(), source.mouse());
+            let touched = !keys.is_empty() || pads.iter().flatten().any(|p| p.buttons != 0);
+            let auto = source.auto_buttons(touched);
+            (pads, keys, mouse, auto)
         };
-        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse);
+        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse, auto);
         self.deliver(events);
     }
 
@@ -774,13 +827,16 @@ impl State {
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         mouse: Option<MouseState>,
+        auto: u32,
     ) -> Vec<Event> {
+        let pads = pads.map(|p| p.map(|p| PadState { buttons: p.buttons | auto, ..p }));
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
         let extra = self.look.next(mouse.as_ref(), &keys, Instant::now());
         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(fallback(&keys, extra), merged);
+            let mut pad = pads.into_iter().flatten().fold(fallback(&keys, extra), merged);
+            pad.buttons |= auto;
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(title_keys(keys))), now, &mut events);
             return events;
@@ -789,7 +845,10 @@ impl State {
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys, extra)));
+        let fallback = (!any_pad).then(|| {
+            let pad = fallback(&keys, extra);
+            Value::Pad(PadState { buttons: pad.buttons | auto, ..pad })
+        });
         self.update(devices, FALLBACK, fallback, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(title_keys(keys))), now, &mut events);
         events
@@ -1498,6 +1557,7 @@ mod host {
         /// The input snapshot for this poll and the HID connection owning each slot.
         pads: [Option<PadState>; PADS],
         hid_slots: [Option<u64>; PADS],
+        auto_a: AutoA,
     }
 
     impl Host {
@@ -1517,6 +1577,10 @@ mod host {
     }
 
     impl Source for Host {
+        fn auto_buttons(&mut self, touched: bool) -> u32 {
+            static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_AUTO_A").is_none_or(|v| v != "0"));
+            if *ON && self.auto_a.press(Instant::now(), victory_gpu::draws_so_far(), touched) { A } else { 0 }
+        }
         fn mouse(&mut self) -> Option<MouseState> {
             let delta = crate::modules::lifecycle::captured_mouse_delta()?;
             let menu_open = victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed);
@@ -1806,6 +1870,30 @@ mod tests {
 
     use super::*;
     use crate::HleResolver;
+
+    #[test]
+    fn auto_a_pulses_until_a_scene_a_press_or_five_minutes() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // Down 150 ms of each second while the title draws menus.
+        let mut auto = AutoA::default();
+        assert!(auto.press(ms(0), 0, false));
+        assert!(!auto.press(ms(500), 300, false));
+        assert!(auto.press(ms(1100), 600, false));
+        // A scene's draws in a second: up for good.
+        assert!(!auto.press(ms(2100), 20_000, false));
+        assert!(!auto.press(ms(3000), 20_000, false));
+        // Something pressed on the host: up for good.
+        let mut auto = AutoA::default();
+        assert!(auto.press(ms(0), 0, false));
+        assert!(!auto.press(ms(50), 0, true));
+        assert!(!auto.press(ms(1000), 0, false));
+        // Five minutes without a scene.
+        let mut auto = AutoA::default();
+        assert!(auto.press(ms(0), 0, false));
+        assert!(!auto.press(ms(300_000), 0, false));
+        assert!(!auto.press(ms(301_000), 0, false));
+    }
     use crate::HostPolicy;
     use victory_loader::Provenance;
     use victory_pe::ImportSymbol;

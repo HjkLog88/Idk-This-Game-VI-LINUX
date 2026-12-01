@@ -697,3 +697,26 @@ frames over 100 ms per 100 s of 3D (one fps line a second, ~165 s of 3D a run).
   `=66` 160 / 17 / 65%; four stores beside the guard before a block is opened raised to 16 or 64 (a
   `VICTORY_BESIDE_MOST` switch, not kept) 139 / 11 / 70% and 155 / 16 / 71%, the submitting thread
   43-46 ms a frame against 46. One run each; runs of the same settings differ by about a third.
+
+## Runs 166-170: the foxhound and upstream submission ports, in the open world (2026-12-01)
+
+- Unattended: the layer presses A until the title draws a scene (`VICTORY_AUTO_A`), so a run reaches
+  Jason's house from the save with nobody at the pad; a virtual pad over uinput walked and turned for
+  the moving part.
+- Layer log, standing at the house (run 167) against the user's walk on the old build (2026-11-30
+  18:06): the submitting thread 46 ms a frame against 64, copies 18 ms against 31.5, lists' steps 27.
+  Not the same scene, so only a direction.
+- MangoHud, 30 shown with 2x, FALLBACK output at 60 Hz (the monitor was off): standing 29.4 shown,
+  65-72% within 33.3 +-3 ms, over 50 ms 91-123 per 100 s, over 100 ms 9-12; turning 29.8-29.9,
+  75-80%, 36-91, 1-2. One stall of 1.0-1.4 s about a minute into the world in each run.
+- Standing, a frame of 100-120 ms every ~3.2 s. Seconds with one against seconds without: the title
+  draws more (indirect executions 491 against 310 a frame, list calls 502 against 292) and the
+  submitting thread takes 63 ms a frame against 44 (lists' steps 40 against 27): heavier frames
+  overrun the 66.7 ms. `VICTORY_WAIT_RESIDENT=0` (run 169) changed nothing of it. A timeline of 60
+  frames at 120 s (run 170) caught none.
+- Between two of those, shown frames go 46-52 then 17-21 ms every 16: a present ~4 ms late (rendered
+  frames 66.7, the longest of a second ~70.7) misses the compositor's refresh. The user's Hyprland is
+  at 165 Hz, which 30 does not divide (5 and 6 refreshes in turn); 120 Hz, VRR or a fullscreen
+  window without the 0.8 opacity rule would show 30 evenly.
+- The crash at ~26 s while loading (execute 0x0 from image+0x43c46f8, run 166) was seen on 2026-11-29
+  too, before these ports.
